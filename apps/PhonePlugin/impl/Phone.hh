@@ -49,7 +49,7 @@ namespace phone {
 // The model's enums, by value (system.phone).
 enum class Fn : int { Unset = 0, Ready = 1, NotOffered = 2, Refused = 3, Failed = 4 };
 enum class CallState : int { Unset = 0, Incoming = 1, Waiting = 2, Dialling = 3, Alerting = 4, Active = 5, Held = 6, Ended = 7 };
-enum class Ended : int { Unset = 0, Local = 1, Remote = 2, Network = 3, Link = 4, Unconfirmed = 5 };
+enum class Ended : int { Unset = 0, Local = 1, Remote = 2, Network = 3, Link = 4, Unconfirmed = 5, Refused = 6 };
 enum class Pairing : int { Unset = 0, Closed = 1, Open = 2, Confirm = 3, Done = 4, Failed = 5 };
 
 struct Call {
@@ -131,6 +131,8 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> d;
+    std::optional<Result> dial_now(uint32_t session, const std::string& number, const std::string& contact,
+                                   std::function<void(Result)> answer);
 };
 
 }  // namespace phone

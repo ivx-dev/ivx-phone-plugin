@@ -30,6 +30,7 @@ enum PhoneEnded {
     PHONE_ENDED_NETWORK = 3
     PHONE_ENDED_LINK = 4            // the Bluetooth link went away during it
     PHONE_ENDED_UNCONFIRMED = 5     // a dial the phone never confirmed: settled by asking the phone, never by dialling again
+    PHONE_ENDED_REFUSED = 6         // the phone refused the dial outright; its words in the log are oFono's error name only
 }
 enum PhoneDirection { PHONE_DIRECTION_UNSET = 0  PHONE_IN = 1  PHONE_OUT = 2 }
 enum PhoneSound { PHONE_SOUND_UNSET = 0  PHONE_SOUND_CAR = 1  PHONE_SOUND_HANDSET = 2  PHONE_SOUND_NONE = 3 }

@@ -32,6 +32,7 @@ enum PhoneEnded {
     PhoneEnded_PHONE_ENDED_NETWORK = 3;
     PhoneEnded_PHONE_ENDED_LINK = 4;
     PhoneEnded_PHONE_ENDED_UNCONFIRMED = 5;
+    PhoneEnded_PHONE_ENDED_REFUSED = 6;
 }
 
 enum PhoneDirection {

@@ -943,8 +943,22 @@ namespace {
 Result late() { return Result{Said::Refused, "the phone did not answer in time"}; }
 }
 
+// Dial's answer waits for oFono's first word, at most this long: a refusal said at once is REFUSED in the answer; past it
+// the answer is OK with the dial standing as asked, and what oFono says later is in the state (ENDED REFUSED or
+// UNCONFIRMED). revisor's ruling, step 3.
+static constexpr int kDialAnswerMs = 2000;
+
 Result Phone::dial(uint32_t session, const std::string& number, const std::string& contact) {
-    return d->bus->ask<Result>([this, session, number, contact]() -> Result {
+    return d->bus->ask_later<Result>([this, session, number, contact](std::function<void(Result)> answer) {
+        if (auto now = dial_now(session, number, contact, answer)) answer(*now);
+    }, kAsk).value_or(late());
+}
+
+// On the bus thread. Returns a refusal at once, or nothing: then `answer` is given OK or REFUSED later (only its first
+// call counts).
+std::optional<Result> Phone::dial_now(uint32_t session, const std::string& number, const std::string& contact,
+                       std::function<void(Result)> answer) {
+    {
         auto& x = *d;
         if (x.modem.empty()) return x.refused("no phone is connected for calls");
         if (session != x.session) return x.refused("that was an earlier link of the phone");
@@ -971,22 +985,25 @@ Result Phone::dial(uint32_t session, const std::string& number, const std::strin
         x.calls[c.id] = c;
         const uint32_t id = c.id;
         const std::string m = x.modem;
+        const uint64_t waited = x.bus->after(kDialAnswerMs, [answer] { answer(Result{}); });
         x.bus->call(kOfono, m, "org.ofono.VoiceCallManager", "Dial",
                     [to](sd_bus_message* msg) { return sd_bus_message_append(msg, "ss", to.c_str(), "default"); },
-                    [this, id, m](const Reply& r) {
+                    [this, id, m, answer, waited](const Reply& r) {
                         auto& x = *d;
+                        x.bus->cancel(waited);
                         auto it = x.calls.find(id);
-                        if (it == x.calls.end() || !standing(it->second.state)) return;
+                        if (it == x.calls.end() || !standing(it->second.state)) return answer(Result{});
                         Call& c = it->second;
                         const char* path = nullptr;
                         if (r.ok() && sd_bus_message_read_basic(r.m, 'o', &path) >= 0) {
                             if (c.path.empty()) c.path = path;
                             x.tell();
-                            return;
+                            return answer(Result{});
                         }
                         if (r.error == "org.freedesktop.DBus.Error.NoReply" || r.error == "org.freedesktop.DBus.Error.Timeout" ||
                             r.error == "org.freedesktop.DBus.Error.TimedOut") {
                             // No answer to our Dial: the phone is asked what stands, never dialled again
+                            answer(Result{});
                             if (!c.path.empty()) return;
                             x.bus->call(kOfono, m, "org.ofono.VoiceCallManager", "GetCalls", {}, [this, id](const Reply& g) {
                                 auto& x = *d;
@@ -1010,14 +1027,16 @@ Result Phone::dial(uint32_t session, const std::string& number, const std::strin
                             });
                             return;
                         }
-                        // The phone said no to the dial
-                        x.end(c, Ended::Network);
+                        // The phone refused the dial outright: its words in the log are oFono's error name only
+                        std::fprintf(stderr, "phone: the phone refused the dial: %s\n", r.error.c_str());
+                        x.end(c, Ended::Refused);
                         x.tell();
+                        answer(x.refused("the phone refused the dial"));
                     },
                     uint64_t(x.cfg.dial_wait_ms));
         x.tell();
-        return Result{};
-    }, kAsk).value_or(late());
+        return std::nullopt;
+    }
 }
 
 Result Phone::answer(uint32_t session, uint32_t call) {

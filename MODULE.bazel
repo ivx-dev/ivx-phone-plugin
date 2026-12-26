@@ -13,7 +13,7 @@ bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "ivx_hmi", version = "0.0.0")
 git_override(
     module_name = "ivx_hmi",
-    commit = "94528bac43f5cb82beefca4aaf9ffb6cf687a9c1",
+    commit = "5cf39bd55fd223acaa9da755881a15b15d175ce8",
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
 )
 

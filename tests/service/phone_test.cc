@@ -350,6 +350,39 @@ static void dial_once() {
     CHECK(r.called("Dial") == 1);
 }
 
+// A Dial the phone refuses outright: REFUSED in the answer, the call ENDED REFUSED, never dialled again (revisor, step 3).
+// A HangUp before oFono's call object exists is refused; once it exists (DIALLING by oFono), HangUp ends the dial.
+static void dial_refused() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"refuse_dial\": {\"error\": \"org.ofono.Error.Failed\"}}");
+    const int asked = r.called("GetCalls");   // once at connect
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0110");
+    const auto a = r.ask<PhoneAnswer>(d);
+    CHECK(a.reason == PLUGIN_REFUSED);
+    const auto* c = r.call(a.state, PHONE_ENDED);
+    CHECK(c && c->ended == PHONE_ENDED_REFUSED);
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 1 && r.called("GetCalls") == asked);   // not settled by asking: refused is refused
+    // The phone takes dials again: once oFono's call object is there, HangUp ends the dial
+    r.doing("org.ofono", "{\"refuse_dial\": {\"error\": \"\"}}");
+    const auto b = r.ask<PhoneAnswer>(d);
+    CHECK(b.reason == PLUGIN_OK);
+    c = r.call(b.state, PHONE_DIALLING);
+    CHECK(c != nullptr);
+    const uint32_t id = c->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) {   // the refused one is still shown, ended: this one by its id
+        for (size_t i = 0; i < st.active_count; ++i)
+            if (st.active[i].call == id) return st.active[i].state == PHONE_ENDED && st.active[i].ended == PHONE_ENDED_LOCAL;
+        return false;
+    }));
+    CHECK(r.called("Dial") == 2 && r.called("Hangup") == 1);
+}
+
 // A Dial the phone never answers: settled by asking the phone (GetCalls), never by dialling again.
 static void dial_unconfirmed() {
     Rig r;
@@ -629,6 +662,7 @@ int main(int argc, char** argv) {
         {"ring_then_answer", ring_then_answer},
         {"decline_is_not_hang_up", decline_is_not_hang_up},
         {"dial_once", dial_once},
+        {"dial_refused", dial_refused},
         {"dial_unconfirmed", dial_unconfirmed},
         {"dial_answer_lost", dial_answer_lost},
         {"modem_gone_during_a_call", modem_gone_during_a_call},
