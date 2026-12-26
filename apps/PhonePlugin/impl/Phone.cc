@@ -155,12 +155,33 @@ struct Phone::Impl {
         return {};
     }
 
+    // A service that owns its name before its objects are there (bluetoothd takes its name first, its agent manager and
+    // adapters come a moment later): its first calls are tried again for a few seconds while it settles.
+    static bool settling(const Reply& r) {
+        return r.error == "org.freedesktop.DBus.Error.UnknownMethod" || r.error == "org.freedesktop.DBus.Error.UnknownObject" ||
+               r.error == "org.freedesktop.DBus.Error.UnknownInterface";
+    }
+    void settled(const char* dest, std::string path, const char* iface, const char* member,
+                 std::function<int(sd_bus_message*)> append, std::function<void(const Reply&)> done, int tries = 20) {
+        bus->call(dest, path, iface, member, append, [=](const Reply& r) {
+            if (settling(r) && tries > 1 && owned.count(dest)) {
+                bus->after(250, [=] { if (owned.count(dest)) settled(dest, path, iface, member, append, done, tries - 1); });
+                return;
+            }
+            done(r);
+        });
+    }
+    std::set<std::string> owned;   // which of the three daemons own their names now
+
     // ---- the connection -----------------------------------------------------------------------------------------
     void connected() {
         bus->on_signal("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", [this](sd_bus_message* m) {
             const char *name = nullptr, *old = nullptr, *now = nullptr;
             if (sd_bus_message_read(m, "sss", &name, &old, &now) < 0) return;
             const bool up = now && *now;
+            if (!std::strcmp(name, kBluez) || !std::strcmp(name, kOfono) || !std::strcmp(name, kObex)) {
+                if (up) owned.insert(name); else owned.erase(name);
+            }
             if (!std::strcmp(name, kBluez)) up ? bluez_up() : bluez_down();
             else if (!std::strcmp(name, kOfono)) up ? ofono_up() : ofono_down();
             else if (!std::strcmp(name, kObex)) up ? obex_up() : obex_down();
@@ -278,6 +299,7 @@ struct Phone::Impl {
                       [this, n](const Reply& r) {
                           int has = 0;
                           if (!r.ok() || sd_bus_message_read(r.m, "b", &has) < 0 || !has) return;
+                          owned.insert(n);
                           if (n == kBluez) bluez_up();
                           else if (n == kOfono) ofono_up();
                           else obex_up();
@@ -286,6 +308,7 @@ struct Phone::Impl {
     }
 
     void lost() {
+        owned.clear();
         bluez_down();
         ofono_down();
         obex_down();
@@ -294,7 +317,7 @@ struct Phone::Impl {
     // ---- BlueZ --------------------------------------------------------------------------------------------------
     void bluez_up() {
         agent_registered = false;
-        bus->call(kBluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
+        settled(kBluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
                   [](sd_bus_message* m) { return sd_bus_message_append(m, "os", kAgentPath, "DisplayYesNo"); },
                   [this](const Reply& r) {
                       if (!r.ok() && r.error != "org.bluez.Error.AlreadyExists") return;
@@ -302,7 +325,7 @@ struct Phone::Impl {
                       bus->call(kBluez, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent",
                                 [](sd_bus_message* m) { return sd_bus_message_append(m, "o", kAgentPath); }, {});
                   });
-        bus->call(kBluez, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", {}, [this](const Reply& r) {
+        settled(kBluez, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", {}, [this](const Reply& r) {
             if (!r.ok()) return;
             devices.clear();
             if (sd_bus_message_enter_container(r.m, 'a', "{oa{sa{sv}}}") < 0) return;
@@ -489,7 +512,7 @@ struct Phone::Impl {
 
     // ---- oFono --------------------------------------------------------------------------------------------------
     void ofono_up() {
-        bus->call(kOfono, "/", "org.ofono.Manager", "GetModems", {}, [this](const Reply& r) {
+        settled(kOfono, "/", "org.ofono.Manager", "GetModems", {}, [this](const Reply& r) {
             if (!r.ok()) return;
             std::vector<std::pair<std::string, Props>> list;
             if (read_objects(r.m, list) < 0) return;
@@ -824,7 +847,8 @@ struct Phone::Impl {
     View view() {
         View v;
         v.adapter = !adapter.empty() && powered;
-        for (const auto& [p, d] : devices) if (d.paired) v.devices.push_back(d);
+        // The paired phones, and the one asking to pair while it asks (PairingConfirm names it)
+        for (const auto& [p, d] : devices) if (d.paired || (pending && p == pending_device)) v.devices.push_back(d);
         std::sort(v.devices.begin(), v.devices.end(), [](const Device& a, const Device& b) {
             return a.connected != b.connected ? a.connected : a.label < b.label;
         });

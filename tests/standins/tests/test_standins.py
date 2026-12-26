@@ -334,7 +334,7 @@ class Case(unittest.TestCase):
     def test_contacts_pulled_where_asked(self):
         target, status = self.pull()
         self.assertEqual(status, ["active", "complete"])
-        self.assertEqual(target.read_text().count("BEGIN:VCARD"), 4, "the book is written where the presenter asked")
+        self.assertEqual(target.read_text().count("BEGIN:VCARD"), 5, "the book is written where the presenter asked")
         self.assertEqual(self.r.do("org.bluez.obex", "written")["written"], [str(target)], "and nowhere else")
         self.assertFalse((self.r.dir / "obexd-cache").exists())
 

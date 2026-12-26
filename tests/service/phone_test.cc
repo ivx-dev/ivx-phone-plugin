@@ -1,0 +1,658 @@
+// The phone presenter's process, of the stand-ins of BlueZ, oFono and obexd on a private D-Bus: phone_test PRESENTER STANDIN [CASE]
+//
+// Each case starts its own private bus, the stand-ins and the presenter, and asks the presenter as the view and Nina would
+// (TIPC, the model's operations); the stand-ins are scripted and their log read over the private bus. Nothing here
+// touches the system bus. Apache-2.0.
+//
+// IVX-IMP-003 v0.2 step 3: "states, dial once, decline vs hang up, contacts never on disk (a check of the tmpfs path),
+// forget drops memory"; and Godwit's handled cases (section 12): the bus not up yet, the modem gone during a call, a
+// phone refusing a page, a pairing cancelled. Revisor's rulings: UNCONFIRMED settled by asking; SoundTo never a card
+// connected here; pairing only parked.
+#include "NodeRef.hh"
+#include "TipcMux.hh"
+#include "lib/PhonePlugin.hh"
+#include "lib/ivx_plugin_codecs.hh"
+
+#include <systemd/sd-bus.h>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern char** environ;
+
+namespace rt = ::theia::runtime;
+using namespace system_phone;
+using namespace system_ivx_plugin;
+
+static std::string presenter_bin, standin_py;
+static std::vector<pid_t> children;
+static std::vector<std::string> scratch;
+
+static void cleanup() {
+    for (pid_t p : children) if (p > 0) kill(p, SIGKILL);
+    for (pid_t p : children) if (p > 0) waitpid(p, nullptr, 0);
+    children.clear();
+    for (const auto& d : scratch) std::system(("rm -rf '" + d + "'").c_str());
+    scratch.clear();
+}
+
+#define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "Failed at %d: %s\n", __LINE__, #c); cleanup(); std::_Exit(1); } } while (false)
+
+static void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+static pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env_extra, int out_fd = -1) {
+    std::vector<char*> a;
+    for (const auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
+    a.push_back(nullptr);
+    std::vector<std::string> env;
+    for (char** e = environ; *e; ++e) env.emplace_back(*e);
+    for (const auto& e : env_extra) env.push_back(e);
+    std::vector<char*> ep;
+    for (auto& e : env) ep.push_back(const_cast<char*>(e.c_str()));
+    ep.push_back(nullptr);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
+    pid_t pid = 0;
+    const int r = posix_spawn(&pid, a[0], &fa, nullptr, a.data(), ep.data());
+    posix_spawn_file_actions_destroy(&fa);
+    CHECK(r == 0);
+    children.push_back(pid);
+    return pid;
+}
+
+static void stop(pid_t pid) {
+    kill(pid, SIGTERM);
+    waitpid(pid, nullptr, 0);
+    for (auto& p : children) if (p == pid) p = 0;
+}
+
+static std::string temp_dir(const char* base) {
+    std::string t = std::string(base) + "/phone-XXXXXX";
+    CHECK(mkdtemp(t.data()));
+    scratch.push_back(t);
+    return t;
+}
+
+static bool in_memory(const std::string& dir) {
+    struct statfs s{};
+    return statfs(dir.c_str(), &s) == 0 && s.f_type == 0x01021994;
+}
+
+static std::vector<std::string> files_in(const std::string& dir) {
+    std::vector<std::string> out;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (const dirent* e = readdir(d)) if (e->d_name[0] != '.') out.emplace_back(e->d_name);
+        closedir(d);
+    }
+    return out;
+}
+
+static bool exists(const std::string& path) { struct stat s{}; return stat(path.c_str(), &s) == 0; }
+
+// ---- the rig ---------------------------------------------------------------------------------------------------
+struct Rig {
+    std::string dir, socket, address, vcards, config;
+    pid_t bus = 0, standin = 0, presenter = 0;
+    int standin_out = -1;     // kept open: a stand-in that prints into a closed pipe dies of it
+    sd_bus* client = nullptr;
+
+    Rig() {
+        dir = temp_dir("/tmp");     // a short path: a unix socket's name is at most 107 bytes
+        socket = dir + "/bus";
+        address = "unix:path=" + socket;
+        vcards = temp_dir("/dev/shm");
+        CHECK(in_memory(vcards));
+        config = dir + "/phone.json";
+        std::ofstream(config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << address
+                              << "\", \"contacts_again_s\": 600}}}\n";
+    }
+    ~Rig() {
+        if (client) sd_bus_flush_close_unref(client);
+        cleanup();
+        if (standin_out >= 0) close(standin_out);
+    }
+
+    void start_bus() {
+        const std::string conf = dir + "/bus.conf";
+        std::ofstream(conf) << "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" "
+                               "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig><type>session</type>"
+                            << "<listen>" << address << "</listen><auth>EXTERNAL</auth><policy context=\"default\">"
+                               "<allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>"
+                               "</policy></busconfig>\n";
+        bus = spawn({"/usr/bin/dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + conf}, {});
+        for (int i = 0; i < 100 && !exists(socket); ++i) sleep_ms(50);
+        CHECK(exists(socket));
+    }
+
+    // The three stand-ins; "ready" read from their output before going on.
+    void start_standins(const std::vector<std::string>& more = {}) {
+        int p[2];
+        CHECK(pipe(p) == 0);
+        std::vector<std::string> argv = {"/usr/bin/python3", "-I", standin_py, "--address", address, "--serve", "bluez,ofono,obex"};
+        for (const auto& m : more) argv.push_back(m);
+        standin = spawn(argv, {"STANDIN_OBEX_CACHE=" + dir}, p[1]);
+        close(p[1]);
+        std::string seen;
+        char buf[256];
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        bool want_ready = true;
+        for (const auto& m : more) if (m == "--after") want_ready = false;
+        while (std::chrono::steady_clock::now() < end) {
+            const ssize_t n = read(p[0], buf, sizeof buf);
+            if (n <= 0) break;
+            seen.append(buf, size_t(n));
+            if (seen.find(want_ready ? "ready" : "started") != std::string::npos) break;
+        }
+        standin_out = p[0];
+        CHECK(seen.find(want_ready ? "ready" : "started") != std::string::npos);
+        if (!client) {
+            CHECK(sd_bus_new(&client) >= 0);
+            CHECK(sd_bus_set_address(client, address.c_str()) >= 0);
+            CHECK(sd_bus_set_bus_client(client, 1) >= 0);
+            CHECK(sd_bus_start(client) >= 0);
+        }
+    }
+
+    void start_presenter(const std::string& vcard_dir = "") {
+        presenter = spawn({presenter_bin}, {"THEIA_CONFIG=" + config, "RUNTIME_DIRECTORY=" + (vcard_dir.empty() ? vcards : vcard_dir)});
+    }
+
+    void up(const std::string& vcard_dir = "") {
+        start_bus();
+        start_standins();
+        start_presenter(vcard_dir);
+        CHECK(now().has_stamp);
+    }
+
+    // A stand-in's scripted action: {"action": {...}} to the daemon of that name. Its JSON answer.
+    std::string doing(const char* daemon, const std::string& json) {
+        sd_bus_error e = SD_BUS_ERROR_NULL;
+        sd_bus_message* r = nullptr;
+        CHECK(sd_bus_call_method(client, daemon, "/org/ivx/test/Standin", "org.ivx.test.Standin", "Do", &e, &r, "s", json.c_str()) >= 0);
+        const char* s = nullptr;
+        CHECK(sd_bus_message_read(r, "s", &s) >= 0);
+        std::string out = s;
+        sd_bus_message_unref(r);
+        sd_bus_error_free(&e);
+        if (out.find("\"error\"") != std::string::npos) std::fprintf(stderr, "stand-in said: %s\n", out.c_str());
+        return out;
+    }
+    std::string log() {
+        sd_bus_error e = SD_BUS_ERROR_NULL;
+        sd_bus_message* r = nullptr;
+        // Before the stand-ins own their names (a late daemon) there is no log to read yet
+        if (sd_bus_call_method(client, "org.ofono", "/org/ivx/test/Standin", "org.ivx.test.Standin", "Log", &e, &r, "") < 0) {
+            sd_bus_error_free(&e);
+            return "[]";
+        }
+        const char* s = nullptr;
+        CHECK(sd_bus_message_read(r, "s", &s) >= 0);
+        std::string out = s;
+        sd_bus_message_unref(r);
+        return out;
+    }
+    // How many of the log's entries have this member (and, when given, mention this text).
+    int called(const std::string& member, const std::string& with = "") {
+        const std::string all = log(), key = "\"member\": \"" + member + "\"";
+        int n = 0;
+        for (size_t at = 0; (at = all.find(key, at)) != std::string::npos; at += key.size()) {
+            const size_t from = all.rfind('{', at), to = all.find('}', at);
+            if (with.empty() || all.substr(from, to - from).find(with) != std::string::npos) ++n;
+        }
+        return n;
+    }
+
+    // The presenter, asked over TIPC.
+    struct Phone { static constexpr const char* kNodeName = "phone_plugin"; };
+    template <class Answer, class Request> Answer ask(const Request& m) {
+        rt::RemoteRef<Phone, 0xD0495301u, 28u> ref;
+        for (int i = 0; i < 100 && !ref.connect(100); ++i) sleep_ms(50);
+        const auto r = rt::call<Answer>(ref, m, 0, 8000);
+        if (r.tag != rt::CallTag::Reply) {
+            int status = 0;
+            const bool gone = presenter > 0 && waitpid(presenter, &status, WNOHANG) == presenter;
+            std::fprintf(stderr, "the presenter's answer: tag %d%s\n", int(r.tag),
+                         gone ? (WIFSIGNALED(status) ? " (it died of a signal)" : " (it exited)") : "");
+            if (gone && WIFSIGNALED(status)) std::fprintf(stderr, "signal %d\n", WTERMSIG(status));
+        }
+        CHECK(r.tag == rt::CallTag::Reply);
+        return r.reply;
+    }
+    PhoneState now() { return ask<PhoneState>(PhoneNow{}); }
+    bool until(const std::function<bool(const PhoneState&)>& ok, int ms = 5000) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < end) {
+            if (ok(now())) return true;
+            sleep_ms(50);
+        }
+        return ok(now());
+    }
+    const system_phone_PhoneCall* call(const PhoneState& s, PhoneCallState state) {
+        for (size_t i = 0; i < s.active_count; ++i) if (s.active[i].state == state) return &s.active[i];
+        return nullptr;
+    }
+    // A phone paired and connected, its hands-free modem up: calls are READY
+    uint32_t phone_connected() {
+        doing("org.bluez", "{\"phone\": {\"paired\": true, \"connected\": true, \"trusted\": true}}");
+        doing("org.ofono", "{\"modem\": {}}");
+        CHECK(until([](const PhoneState& s) { return s.calls == PHONE_READY && s.session > 0; }));
+        return now().session;
+    }
+};
+
+template <size_t N> static void put(char (&to)[N], const std::string& from) { to[from.copy(to, N - 1)] = '\0'; }
+template <class M> static M on(uint32_t session, uint32_t call) { M m{}; m.session = session; m.call = call; return m; }
+
+// ---- the cases ---------------------------------------------------------------------------------------------------
+
+// Godwit: the bus retried until it is up. The presenter starts before the bus exists.
+static void bus_not_up_yet() {
+    Rig r;
+    r.start_presenter();
+    CHECK(r.now().calls == PHONE_FUNCTION_UNSET);
+    sleep_ms(1200);
+    r.start_bus();
+    r.start_standins();
+    r.phone_connected();
+}
+
+// A daemon that comes late: the presenter is on the bus first, BlueZ and oFono own their names a second later.
+static void daemons_come_late() {
+    Rig r;
+    r.start_bus();
+    r.start_standins({"--after", "1.0"});
+    r.start_presenter();
+    CHECK(r.now().calls == PHONE_FUNCTION_UNSET);
+    CHECK(r.until([&](const PhoneState&) { return r.called("RegisterAgent") == 1; }, 6000));
+    r.phone_connected();
+}
+
+static void ring_then_answer() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0101\"}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    const uint32_t id = r.call(r.now(), PHONE_INCOMING)->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    CHECK(r.called("Answer") == 1);
+    // The ringing number is a contact of the phone's book: the call has its name, once the book is read
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ACTIVE); return c && std::string(c->name) == "Ada Example"; }));
+}
+
+// Decline apart from HangUp: a ring is declined (its own Hangup), never hung up; a call is hung up, never declined.
+static void decline_is_not_hang_up() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    uint32_t id = r.call(r.now(), PHONE_INCOMING)->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_REFUSED);
+    CHECK(r.called("Hangup") == 0);
+    CHECK(r.ask<PhoneAnswer>(on<PhoneDeclineAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ENDED); return c && c->ended == PHONE_ENDED_LOCAL; }));
+    CHECK(r.called("Hangup") == 1 && r.called("HangupAll") == 0);
+    // An answered call: Decline refused, HangUp ends it
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0102\"}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    id = r.call(r.now(), PHONE_INCOMING)->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneDeclineAsk>(s, id)).reason == PLUGIN_REFUSED);
+    CHECK(r.called("Hangup") == 1);
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_ACTIVE); }));
+    CHECK(r.called("Hangup") == 2 && r.called("HangupAll") == 0);
+}
+
+// Dialled once: DIALLING from our asking; a second Dial while one stands is refused here and never sent.
+static void dial_once() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0110");
+    const auto a = r.ask<PhoneAnswer>(d);
+    CHECK(a.reason == PLUGIN_OK);
+    CHECK(a.state.active_count == 1 && a.state.active[0].state == PHONE_DIALLING && a.state.active[0].direction == PHONE_OUT);
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_REFUSED);
+    put(d.number, "+1-555-0111");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_REFUSED);
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 1);
+    r.doing("org.ofono", "{\"far_alerting\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ALERTING); }));
+    r.doing("org.ofono", "{\"far_answer\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE) && st.active_count == 1; }));
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ENDED); return c && c->ended == PHONE_ENDED_REMOTE; }));
+    CHECK(r.called("Dial") == 1);
+}
+
+// A Dial the phone never answers: settled by asking the phone (GetCalls), never by dialling again.
+static void dial_unconfirmed() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"dial_unanswered\": {\"dialled\": false}}");
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0112");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ENDED); return c && c->ended == PHONE_ENDED_UNCONFIRMED; }, 40000));
+    CHECK(r.called("Dial") == 1 && r.called("GetCalls") >= 2);   // once at the link, once to settle
+}
+
+// The phone dialled, but its answer to our Dial was lost: one call, the phone's, never two.
+static void dial_answer_lost() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"dial_unanswered\": {\"dialled\": true}}");
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0113");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_OK);
+    r.doing("org.ofono", "{\"far_alerting\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ALERTING) && st.active_count == 1; }));
+    r.doing("org.ofono", "{\"far_answer\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE) && st.active_count == 1; }));
+    CHECK(r.called("Dial") == 1);
+}
+
+// Godwit: the modem gone during a call, with no CallRemoved: the call ends, its reason the link.
+static void modem_gone_during_a_call() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, r.call(r.now(), PHONE_INCOMING)->call)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    r.doing("org.ofono", "{\"modem_gone\": {}}");
+    CHECK(r.until([&](const PhoneState& st) {
+        const auto* c = r.call(st, PHONE_ENDED);
+        return c && c->ended == PHONE_ENDED_LINK && !r.call(st, PHONE_ACTIVE) && st.calls == PHONE_FUNCTION_UNSET;
+    }));
+}
+
+static void network_ends_the_call() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, r.call(r.now(), PHONE_INCOMING)->call)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    r.doing("org.ofono", "{\"far_hangup\": {\"reason\": \"network\"}}");
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ENDED); return c && c->ended == PHONE_ENDED_NETWORK; }));
+}
+
+static void signal_carrier_battery() {
+    Rig r;
+    r.up();
+    r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.signal == 4 && st.battery == 4 && std::string(st.carrier) == "Example Net"; }));
+    r.doing("org.ofono", "{\"network\": {\"strength\": 20, \"name\": \"Other Net\", \"battery\": 1}}");
+    CHECK(r.until([](const PhoneState& st) { return st.signal == 1 && st.battery == 1 && std::string(st.carrier) == "Other Net"; }));
+}
+
+// Contacts in memory: obexd writes into the directory in memory, and each file is unlinked as soon as it is read.
+static void contacts_in_memory() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY && st.history == PHONE_READY; }));
+    const std::string written = r.doing("org.bluez.obex", "{\"written\": {}}");
+    CHECK(written.find(r.vcards + "/") != std::string::npos);      // obexd was given our directory, in memory
+    CHECK(written.find(r.dir) == std::string::npos);                // and never its own cache
+    CHECK(files_in(r.vcards).empty());                               // nothing of it is left there
+    CHECK(files_in(r.dir).size() == 3);                              // bus, bus.conf, phone.json: no vCard
+    PhoneContactsAsk q{};
+    q.session = s;
+    q.count = 10;
+    auto page = r.ask<PhoneContacts>(q);
+    CHECK(page.reason == PLUGIN_OK && page.total == 4 && page.rows_count == 4);
+    put(q.query, "ada");
+    page = r.ask<PhoneContacts>(q);
+    CHECK(page.reason == PLUGIN_OK && page.total == 2);
+    q.count = 1;
+    q.from = 1;
+    page = r.ask<PhoneContacts>(q);
+    CHECK(page.total == 2 && page.rows_count == 1);                  // a page at a time
+    PhoneRecentsAsk rq{};
+    rq.session = s;
+    rq.count = 10;
+    const auto recent = r.ask<PhoneRecents>(rq);
+    CHECK(recent.reason == PLUGIN_OK && recent.total == 3);
+    int missed = 0;
+    for (size_t i = 0; i < recent.rows_count; ++i) missed += recent.rows[i].missed;
+    CHECK(missed == 1);
+}
+
+// Where the directory is not in memory, no contact is read at all: the presenter refuses, obexd is never asked.
+static void contacts_never_on_disk() {
+    Rig r;
+    const std::string disk = temp_dir(std::getenv("TEST_TMPDIR") ? std::getenv("TEST_TMPDIR") : "/var/tmp");
+    CHECK(!in_memory(disk));
+    r.up(disk);
+    r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_FAILED && st.history == PHONE_FAILED; }));
+    CHECK(r.called("CreateSession") == 0);
+    CHECK(files_in(disk).empty());
+}
+
+// Godwit: a phone refusing the phonebook. At the session: REFUSED; a transfer that fails: FAILED.
+static void page_refused() {
+    {
+        Rig r;
+        r.up();
+        r.doing("org.bluez.obex", "{\"refuse\": {\"at\": \"session\", \"error\": \"org.bluez.obex.Error.Forbidden\"}}");
+        r.phone_connected();
+        CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_REFUSED && st.history == PHONE_REFUSED; }));
+    }
+    {
+        Rig r;
+        r.up();
+        r.doing("org.bluez.obex", "{\"refuse\": {\"at\": \"transfer\"}}");
+        r.phone_connected();
+        CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_FAILED && st.history == PHONE_FAILED; }));
+        CHECK(files_in(r.vcards).empty());
+    }
+}
+
+// Forget: the bond, and what memory held of the phone.
+static void forget_drops_memory() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY; }));
+    const auto st = r.now();
+    CHECK(st.devices_count == 1);
+    PhoneForgetAsk f{};
+    put(f.device, st.devices[0].device);
+    CHECK(std::string(st.devices[0].device).find(':') == std::string::npos);   // an opaque id, never the address
+    CHECK(r.ask<PhoneAnswer>(f).reason == PLUGIN_OK);
+    CHECK(r.called("RemoveDevice") == 1);
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_FUNCTION_UNSET && st.history == PHONE_FUNCTION_UNSET; }));
+    PhoneContactsAsk q{};
+    q.session = s;
+    q.count = 10;
+    CHECK(r.ask<PhoneContacts>(q).total == 0);
+}
+
+// Pairing opens only while parked; the phone's six digits are shown; Yes pairs; the paired phone is Trusted.
+static void pairing_only_parked() {
+    Rig r;
+    r.up();
+    CHECK(r.until([](const PhoneState& st) { return st.adapter; }));
+    PhonePairingOpen o{};
+    o.seconds = 60;
+    CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_REFUSED);
+    CHECK(r.called("Set", "Discoverable\", true") == 0);
+    PhoneCar car{};
+    car.parked = true;
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+    CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return st.pairing == PHONE_PAIRING_OPEN && r.called("Set", "Discoverable\", true") == 1; }));
+    r.doing("org.bluez", "{\"pair_from_phone\": {\"passkey\": 123456}}");
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_CONFIRM && std::string(st.code) == "123456"; }));
+    // The phone that asks is listed while it asks: PairingConfirm names it. Yes for another phone changes nothing.
+    PhoneState st = r.now();
+    CHECK(st.devices_count == 1 && !st.devices[0].connected);
+    PhonePairingConfirm c{};
+    put(c.device, "p00000000000");
+    c.yes = true;
+    CHECK(r.ask<PhoneAnswer>(c).reason == PLUGIN_REFUSED);
+    CHECK(r.doing("org.bluez", "{\"pairing\": {}}").find("\"asked\"") != std::string::npos);
+    put(c.device, st.devices[0].device);
+    CHECK(r.ask<PhoneAnswer>(c).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_DONE && st.devices_count == 1; }));
+    CHECK(r.until([&](const PhoneState&) { return r.called("Set", "Trusted") == 1; }));   // it reconnects without asking
+    CHECK(r.called("Set", "Discoverable\", false") == 1);                                  // invisible again
+}
+
+// Godwit: a pairing cancelled. The phone gives up: FAILED; a Yes after that changes nothing.
+static void pairing_cancelled() {
+    Rig r;
+    r.up();
+    CHECK(r.until([](const PhoneState& st) { return st.adapter; }));
+    PhoneCar car{};
+    car.parked = true;
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+    PhonePairingOpen o{};
+    o.seconds = 60;
+    CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_OK);
+    r.doing("org.bluez", "{\"pair_from_phone\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_CONFIRM && st.devices_count == 1; }));
+    const std::string asking = r.now().devices[0].device;
+    r.doing("org.bluez", "{\"cancel_pairing\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_FAILED; }));
+    PhonePairingConfirm c{};
+    put(c.device, asking);
+    c.yes = true;
+    CHECK(r.ask<PhoneAnswer>(c).reason == PLUGIN_REFUSED);
+    sleep_ms(300);
+    CHECK(r.doing("org.bluez", "{\"pairing\": {}}").find("cancelled") != std::string::npos);
+    CHECK(r.now().devices_count == 0);
+}
+
+// Leaving parked closes pairing: the adapter is made invisible again.
+static void pairing_closes_when_driving() {
+    Rig r;
+    r.up();
+    CHECK(r.until([](const PhoneState& st) { return st.adapter; }));
+    PhoneCar car{};
+    car.parked = true;
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+    PhonePairingOpen o{};
+    o.seconds = 60;
+    CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_OPEN; }));
+    car.parked = false;
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return st.pairing == PHONE_PAIRING_CLOSED && r.called("Set", "Discoverable\", false") == 1; }));
+}
+
+// The call's sound is the audio service's (revisor's ruling (a)): SoundTo never connects a card here.
+static void sound_never_connects_a_card() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, r.call(r.now(), PHONE_INCOMING)->call)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    PhoneSoundTo t{};
+    t.session = s;
+    t.sound = PHONE_SOUND_CAR;
+    r.ask<PhoneAnswer>(t);
+    t.sound = PHONE_SOUND_HANDSET;
+    r.ask<PhoneAnswer>(t);
+    sleep_ms(300);
+    CHECK(r.called("Connect", "HandsfreeAudioCard") == 0);
+}
+
+// An older link's session is refused: CON-02, a new link is a new session.
+static void old_session_refused() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    r.doing("org.ofono", "{\"modem_gone\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.calls == PHONE_FUNCTION_UNSET; }));
+    r.doing("org.ofono", "{\"modem\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return st.calls == PHONE_READY && st.session == s + 1; }));
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0114");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_REFUSED);
+    CHECK(r.called("Dial") == 0);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::fprintf(stderr, "phone_test PRESENTER STANDIN [CASE]\n");
+        return 2;
+    }
+    char real[4096];
+    presenter_bin = realpath(argv[1], real) ? real : argv[1];
+    standin_py = realpath(argv[2], real) ? real : argv[2];
+    signal(SIGPIPE, SIG_IGN);
+    // The replies to our calls come in through the process's TIPC mux
+    rt::TipcMux mux;
+    rt::set_process_mux(&mux);
+    mux.start();
+    const std::map<std::string, void (*)()> cases = {
+        {"bus_not_up_yet", bus_not_up_yet},
+        {"daemons_come_late", daemons_come_late},
+        {"ring_then_answer", ring_then_answer},
+        {"decline_is_not_hang_up", decline_is_not_hang_up},
+        {"dial_once", dial_once},
+        {"dial_unconfirmed", dial_unconfirmed},
+        {"dial_answer_lost", dial_answer_lost},
+        {"modem_gone_during_a_call", modem_gone_during_a_call},
+        {"network_ends_the_call", network_ends_the_call},
+        {"signal_carrier_battery", signal_carrier_battery},
+        {"contacts_in_memory", contacts_in_memory},
+        {"contacts_never_on_disk", contacts_never_on_disk},
+        {"page_refused", page_refused},
+        {"forget_drops_memory", forget_drops_memory},
+        {"pairing_only_parked", pairing_only_parked},
+        {"pairing_cancelled", pairing_cancelled},
+        {"pairing_closes_when_driving", pairing_closes_when_driving},
+        {"sound_never_connects_a_card", sound_never_connects_a_card},
+        {"old_session_refused", old_session_refused},
+    };
+    const char* only = argc > 3 ? argv[3] : std::getenv("PHONE_CASE");
+    int ran = 0;
+    for (const auto& [name, fn] : cases) {
+        if (only && *only && name != only) continue;
+        std::fprintf(stderr, "case %s\n", name.c_str());
+        fn();
+        ++ran;
+    }
+    CHECK(ran > 0);
+    std::fprintf(stderr, "%d cases passed\n", ran);
+    return 0;
+}

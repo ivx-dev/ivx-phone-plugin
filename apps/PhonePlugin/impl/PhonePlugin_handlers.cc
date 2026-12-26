@@ -4,6 +4,7 @@
 #include "lib/ivx_plugin_codecs.hh"
 #include "ParamsConfig.hh"
 
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 

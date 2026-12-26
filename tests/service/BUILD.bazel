@@ -1,0 +1,16 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+# The presenter's process, of the stand-ins of BlueZ, oFono and obexd on a private D-Bus (tests/standins): the system's
+# dbus-daemon and python3 with python3-gi. One case: PHONE_CASE=name, or the case's name after the two paths.
+cc_test(
+    name = "phone_test",
+    size = "medium",
+    srcs = ["phone_test.cc"],
+    args = ["$(rootpath //apps/PhonePlugin/main:phone)", "$(rootpath //tests/standins:standins/standin.py)"],
+    copts = ["-Wall", "-Wextra", "-Wno-unused-parameter"],
+    data = ["//apps/PhonePlugin/main:phone", "//tests/standins:standins", "//tests/standins:standins/standin.py"],
+    env_inherit = ["PHONE_CASE"],
+    # TIPC's names are the namespace's: nothing outside is met.
+    tags = ["block-network", "resources:tipc:1"],
+    deps = ["//apps/PhonePlugin/lib:phone_lib", "@sdbus"],
+)

@@ -2,6 +2,8 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 # The stand-ins of BlueZ, oFono and obexd and their own tests, on a private bus. They run on the system's python3 with
 # python3-gi (GDBus), as the distribution packs it: no package of their own to fetch. dbus-daemon from the system.
+exports_files(["standins/standin.py"])
+
 filegroup(
     name = "standins",
     srcs = glob(["standins/*.py", "standins/vcards/*.vcf"]),
@@ -12,7 +14,7 @@ sh_test(
     name = "standins_test",
     size = "small",
     srcs = ["tests/run.sh"],
-    args = ["tests/test_standins.py"],
+    args = ["$(rootpath tests/test_standins.py)"],
     data = [":standins", "tests/test_standins.py"],
 )
 
@@ -21,6 +23,6 @@ sh_test(
     name = "standins_controls_test",
     size = "medium",
     srcs = ["tests/run.sh"],
-    args = ["tests/controls.py"],
+    args = ["$(rootpath tests/controls.py)"],
     data = [":standins", "tests/controls.py", "tests/test_standins.py"],
 )
