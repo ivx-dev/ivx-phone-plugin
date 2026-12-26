@@ -47,7 +47,7 @@ CONTROLS = [
     ("network_ends_the_call", "Phone.cc", ': c.reason == "network" ? Ended::Network', ': c.reason == "network" ? Ended::Remote',
      "the network's end is told as the other side's"),
     ("signal_carrier_battery", "Phone.cc", "+ 10) / 20);", "+ 10) / 10);", "the signal is scaled wrongly"),
-    ("contacts_in_memory", "Phone.cc", "gone_file();   // unlinked at once", "transfer_file.clear();",
+    ("contacts_in_memory", "Phone.cc", "gone_file();   // unlinked at once: what is read lives in memory only", "transfer_file.clear();",
      "a vCard is left in the directory once read"),
     ("contacts_never_on_disk", "Phone.cc", "in_memory = !cfg.vcards.empty() &&", "in_memory = true || !cfg.vcards.empty() &&",
      "contacts are read where the directory is not in memory"),
@@ -97,7 +97,8 @@ def main():
         finally:
             f.write_text(text)
         failed = "FAILED" in r.stdout and "Failed at" in r.stdout
-        print(("fails, as it must: " if failed else "PASSES: ") + f"{case} with {what}")
+        unbuilt = "FAILED TO BUILD" in r.stdout
+        print(("fails, as it must: " if failed else "DOES NOT BUILD: " if unbuilt else "PASSES: ") + f"{case} with {what}")
         if not failed:
             wrong += 1
             print(r.stdout[-2000:])

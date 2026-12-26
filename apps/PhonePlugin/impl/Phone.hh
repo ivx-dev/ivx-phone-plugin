@@ -2,8 +2,24 @@
 //
 // Its logic is ported from TrailCurrentGodwit hmi/src/ofono.cpp, bluez.cpp and phonebook.cpp
 // (https://github.com/trailcurrentoss/TrailCurrentGodwit, commit c63285a4e21ef073a00bd27c37c37ab3ef57e051), under the MIT
-// licence, Copyright (c) 2026 TrailCurrent Open Source; the notice in full is in NOTICE and in Vcard.hh. What is Godwit's,
-// kept: the modem chosen (hands-free, online, with calls), the call list and its states, the bus retried until it is up,
+// licence (also in NOTICE):
+//
+//   Copyright (c) 2026 TrailCurrent Open Source
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+//   documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+//   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+//   persons to whom the Software is furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+//   Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+//   WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+//   COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+//   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// What is Godwit's, kept: the modem chosen (hands-free, online, with calls), the call list and its states, the bus retried until it is up,
 // a service coming and going; the pairing agent (DisplayYesNo, a request refused outside pairing, a newer request
 // replacing an older, Cancel, services refused to an unpaired phone), Trusted once paired, the phone paged for hands-free
 // only and left alone once it refused; PBAP's steps (session, select, pull, the transfer watched, a stalled one given up
