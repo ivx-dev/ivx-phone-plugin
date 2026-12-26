@@ -1,0 +1,26 @@
+// Made by plugins/generate from system/phone/package.art. NO_SIDE_EFFECTS: it only reads.
+syntax = "proto3";
+package system_phone;
+
+import "system/phone/phone.proto";
+
+service PhoneControl {
+    rpc Now(PhoneNow) returns (PhoneState) { option idempotency_level = NO_SIDE_EFFECTS; }
+    rpc Dial(PhoneDial) returns (PhoneAnswer);
+    rpc Answer(PhoneAnswerAsk) returns (PhoneAnswer);
+    rpc Decline(PhoneDeclineAsk) returns (PhoneAnswer);
+    rpc HangUp(PhoneHangUpAsk) returns (PhoneAnswer);
+    rpc Hold(PhoneHoldAsk) returns (PhoneAnswer);
+    rpc Swap(PhoneSwapAsk) returns (PhoneAnswer);
+    rpc Tones(PhoneTones) returns (PhoneAnswer);
+    rpc Mute(PhoneMute) returns (PhoneAnswer);
+    rpc SoundTo(PhoneSoundTo) returns (PhoneAnswer);
+    rpc Contacts(PhoneContactsAsk) returns (PhoneContacts) { option idempotency_level = NO_SIDE_EFFECTS; }
+    rpc Recents(PhoneRecentsAsk) returns (PhoneRecents) { option idempotency_level = NO_SIDE_EFFECTS; }
+    rpc PairingOpen(PhonePairingOpen) returns (PhoneAnswer);
+    rpc PairingConfirm(PhonePairingConfirm) returns (PhoneAnswer);
+    rpc Select(PhoneSelectAsk) returns (PhoneAnswer);
+    rpc Forget(PhoneForgetAsk) returns (PhoneAnswer);
+    rpc Car(PhoneCar) returns (PhoneAnswer);
+    rpc RegisterProfile(PhoneProfileAsk) returns (PhoneProfileAnswer);
+}

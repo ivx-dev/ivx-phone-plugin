@@ -1,0 +1,17 @@
+{
+  "package": "system.phone",
+  "nodes": {
+    "phone_plugin": {
+      "bus": "system",
+      "contacts_again_s": 600
+    },
+    "process": {
+      "bus": "system",
+      "contacts_again_s": 600
+    }
+  },
+  "aliases": {
+    "process": "phone_plugin",
+    "view": "phone_view"
+  }
+}

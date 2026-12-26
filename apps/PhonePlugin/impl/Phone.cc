@@ -1,0 +1,1184 @@
+// Apache-2.0, with logic ported from TrailCurrentGodwit (MIT, Copyright (c) 2026 TrailCurrent Open Source): see Phone.hh
+// and NOTICE. Everything below runs on the bus thread, except the public methods, which only ask it.
+#include "impl/Phone.hh"
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <random>
+#include <sstream>
+
+namespace phone {
+namespace {
+
+constexpr const char* kBluez = "org.bluez";
+constexpr const char* kOfono = "org.ofono";
+constexpr const char* kObex = "org.bluez.obex";
+constexpr const char* kAgentPath = "/org/ivx/phone/agent";
+constexpr const char* kHfpAg = "0000111f-0000-1000-8000-00805f9b34fb";   // the phone's hands-free audio gateway
+constexpr const char* kPbapPse = "0000112f-0000-1000-8000-00805f9b34fb"; // the phone's phonebook server
+constexpr int kAsk = 5000;              // how long the node's thread waits for an answer from the bus thread
+constexpr int kEndedShownMs = 10000;    // an ended call stays in the state this long, with its reason
+constexpr int kTransferMs = 120000;     // Godwit's: a phonebook transfer that stalls is given up
+constexpr int kConfirmMs = 30000;       // Godwit's: a phone that went quiet after our Yes
+
+// An opaque id of this unit's for a phone: never its address (the address is in no log and no message).
+std::string device_id(const std::string& address) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : address) h = (h ^ c) * 1099511628211ull;
+    char out[16];
+    std::snprintf(out, sizeof out, "p%011llx", static_cast<unsigned long long>(h & 0xfffffffffffull));
+    return out;
+}
+
+bool lower_contains(std::string hay, std::string needle) {
+    for (auto& c : hay) c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (auto& c : needle) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return hay.find(needle) != std::string::npos;
+}
+
+CallState state_of(const std::string& s) {
+    if (s == "incoming") return CallState::Incoming;
+    if (s == "waiting") return CallState::Waiting;
+    if (s == "dialing") return CallState::Dialling;
+    if (s == "alerting") return CallState::Alerting;
+    if (s == "active") return CallState::Active;
+    if (s == "held") return CallState::Held;
+    if (s == "disconnected") return CallState::Ended;
+    return CallState::Unset;
+}
+
+bool ringing(CallState s) { return s == CallState::Incoming || s == CallState::Waiting; }
+bool standing(CallState s) { return s != CallState::Ended && s != CallState::Unset; }
+
+// a{sa{sv}}: an object's interfaces and their properties (ObjectManager)
+int read_ifaces(sd_bus_message* m, std::map<std::string, Props>& out) {
+    int r = sd_bus_message_enter_container(m, 'a', "{sa{sv}}");
+    if (r < 0) return r;
+    while ((r = sd_bus_message_enter_container(m, 'e', "sa{sv}")) > 0) {
+        const char* iface = nullptr;
+        if ((r = sd_bus_message_read_basic(m, 's', &iface)) < 0) return r;
+        Props p;
+        if ((r = read_props(m, p)) < 0) return r;
+        out[iface] = std::move(p);
+        if ((r = sd_bus_message_exit_container(m)) < 0) return r;
+    }
+    if (r < 0) return r;
+    return sd_bus_message_exit_container(m);
+}
+
+Fn refused_or_failed(const std::string& error, const std::string& message) {
+    if (error.find("Forbidden") != std::string::npos || error.find("NotAuthorized") != std::string::npos ||
+        error.find("Rejected") != std::string::npos || lower_contains(message, "refused"))
+        return Fn::Refused;
+    return Fn::Failed;
+}
+
+}  // namespace
+
+struct Phone::Impl {
+    Config cfg;
+    std::function<void()> changed;
+    Phone* self = nullptr;
+    std::unique_ptr<Bus> bus;
+
+    // BlueZ
+    std::string adapter;
+    bool powered = false;
+    std::map<std::string, Device> devices;    // by path
+    std::string selected;                      // device id
+    std::set<std::string> connecting, declined;
+    sd_bus_message* pending = nullptr;         // an agent's request waiting for the person
+    std::string pending_device;
+    Pairing pairing = Pairing::Closed;
+    std::string code;
+    uint64_t pairing_timer = 0, confirm_timer = 0;
+    bool parked = false;
+    uint64_t parked_timer = 0;
+    bool agent_registered = false;
+
+    // oFono
+    std::map<std::string, Props> modems;
+    std::string modem;
+    uint32_t session = 0;
+    std::map<uint32_t, Call> calls;            // by our id
+    uint32_t next_call = 1;
+    bool phone_muted = false;
+    int signal = -1, battery = -1;
+    std::string op;
+
+    // obexd, and what memory holds of the phone
+    std::string book_of;                       // the address the contacts are of
+    Fn fn_contacts = Fn::Unset, fn_history = Fn::Unset;
+    std::vector<Contact> contacts;
+    std::vector<vcard::Recent> recents;
+    std::chrono::steady_clock::time_point read_at{};
+    bool syncing = false;
+    uint64_t sync_gen = 0;
+    std::string obex_session, transfer, transfer_file, book;
+    std::vector<std::string> steps;
+    uint64_t transfer_timer = 0, again_timer = 0;
+    uint64_t file_serial = 0;
+    bool in_memory = false;
+
+    // -------------------------------------------------------------------------------------------------------------
+    void tell() { if (changed) changed(); }
+
+    Device* device_by_id(const std::string& id) {
+        for (auto& [p, dv] : devices) if (dv.id == id) return &dv;
+        return nullptr;
+    }
+    Device* device_by_address(const std::string& address) {
+        for (auto& [p, dv] : devices) if (dv.address == address) return &dv;
+        return nullptr;
+    }
+    Call* call_by_path(const std::string& path) {
+        for (auto& [id, c] : calls) if (c.path == path && standing(c.state)) return &c;
+        return nullptr;
+    }
+    Call* pending_dial() {
+        for (auto& [id, c] : calls) if (c.out && c.path.empty() && c.state == CallState::Dialling) return &c;
+        return nullptr;
+    }
+    std::string name_for(const std::string& number) {
+        const auto k = vcard::key(number);
+        if (k.size() < 7) return {};
+        for (const auto& c : contacts)
+            for (const auto& n : c.numbers) if (vcard::key(n.number) == k) return c.name;
+        return {};
+    }
+
+    // ---- the connection -----------------------------------------------------------------------------------------
+    void connected() {
+        bus->on_signal("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", [this](sd_bus_message* m) {
+            const char *name = nullptr, *old = nullptr, *now = nullptr;
+            if (sd_bus_message_read(m, "sss", &name, &old, &now) < 0) return;
+            const bool up = now && *now;
+            if (!std::strcmp(name, kBluez)) up ? bluez_up() : bluez_down();
+            else if (!std::strcmp(name, kOfono)) up ? ofono_up() : ofono_down();
+            else if (!std::strcmp(name, kObex)) up ? obex_up() : obex_down();
+        });
+        // BlueZ
+        bus->on_signal(kBluez, "org.freedesktop.DBus.ObjectManager", "InterfacesAdded", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            std::map<std::string, Props> ifs;
+            if (sd_bus_message_read_basic(m, 'o', &path) < 0 || read_ifaces(m, ifs) < 0) return;
+            bluez_object(path, ifs);
+            tell();
+        });
+        bus->on_signal(kBluez, "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            if (sd_bus_message_read_basic(m, 'o', &path) < 0) return;
+            if (devices.erase(path)) { connecting.erase(path); declined.erase(path); pick_modem(); tell(); }
+            if (adapter == path) { adapter.clear(); powered = false; tell(); }
+        });
+        bus->on_signal("", "org.freedesktop.DBus.Properties", "PropertiesChanged", [this](sd_bus_message* m) {
+            const char* sender = sd_bus_message_get_sender(m);
+            const char* iface = nullptr;
+            Props p;
+            if (sd_bus_message_read_basic(m, 's', &iface) < 0 || read_props(m, p) < 0) return;
+            const std::string path = sd_bus_message_get_path(m);
+            if (!std::strncmp(iface, "org.bluez.obex.", 15)) transfer_changed(path, iface, p);
+            else if (!std::strncmp(iface, "org.bluez.", 10)) bluez_changed(path, iface, p);
+            (void)sender;
+        });
+        // oFono
+        bus->on_signal(kOfono, "org.ofono.Manager", "ModemAdded", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            Props p;
+            if (sd_bus_message_read_basic(m, 'o', &path) < 0 || read_props(m, p) < 0) return;
+            modems[path] = p;
+            pick_modem();
+        });
+        bus->on_signal(kOfono, "org.ofono.Manager", "ModemRemoved", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            if (sd_bus_message_read_basic(m, 'o', &path) < 0) return;
+            modems.erase(path);
+            pick_modem();
+        });
+        auto prop = [](sd_bus_message* m, std::string& name, Value& v) {
+            const char* n = nullptr;
+            if (sd_bus_message_read_basic(m, 's', &n) < 0 || read_variant(m, v) < 0) return false;
+            name = n;
+            return true;
+        };
+        bus->on_signal(kOfono, "org.ofono.Modem", "PropertyChanged", [this, prop](sd_bus_message* m) {
+            std::string name;
+            Value v;
+            const std::string path = sd_bus_message_get_path(m);
+            if (!prop(m, name, v) || !modems.count(path)) return;
+            modems[path][name] = v;
+            pick_modem();
+        });
+        bus->on_signal(kOfono, "org.ofono.VoiceCallManager", "CallAdded", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            Props p;
+            if (sd_bus_message_get_path(m) != modem || sd_bus_message_read_basic(m, 'o', &path) < 0 || read_props(m, p) < 0) return;
+            call_seen(path, p);
+            tell();
+        });
+        bus->on_signal(kOfono, "org.ofono.VoiceCallManager", "CallRemoved", [this](sd_bus_message* m) {
+            const char* path = nullptr;
+            if (sd_bus_message_get_path(m) != modem || sd_bus_message_read_basic(m, 'o', &path) < 0) return;
+            if (Call* c = call_by_path(path)) { end(*c, Ended::Unset); tell(); }
+        });
+        bus->on_signal(kOfono, "org.ofono.VoiceCall", "PropertyChanged", [this, prop](sd_bus_message* m) {
+            std::string name;
+            Value v;
+            Call* c = call_by_path(sd_bus_message_get_path(m));
+            if (!c || !prop(m, name, v)) return;
+            if (name == "State") {
+                const auto s = state_of(v.s());
+                if (s == CallState::Ended) end(*c, Ended::Unset);
+                else became(*c, s);
+            } else if (name == "Name" && !v.s().empty()) {
+                c->name = v.s();
+            } else if (name == "LineIdentification" && !v.s().empty()) {
+                c->number = v.s();
+            }
+            tell();
+        });
+        bus->on_signal(kOfono, "org.ofono.VoiceCall", "DisconnectReason", [this](sd_bus_message* m) {
+            const char* why = nullptr;
+            Call* c = call_by_path(sd_bus_message_get_path(m));
+            if (c && sd_bus_message_read_basic(m, 's', &why) >= 0) c->reason = why;
+        });
+        bus->on_signal(kOfono, "org.ofono.CallVolume", "PropertyChanged", [this, prop](sd_bus_message* m) {
+            std::string name;
+            Value v;
+            if (sd_bus_message_get_path(m) != modem || !prop(m, name, v) || name != "Muted") return;
+            phone_muted = v.b();
+            tell();
+        });
+        bus->on_signal(kOfono, "org.ofono.NetworkRegistration", "PropertyChanged", [this, prop](sd_bus_message* m) {
+            std::string name;
+            Value v;
+            if (sd_bus_message_get_path(m) != modem || !prop(m, name, v)) return;
+            network(name, v);
+            tell();
+        });
+        bus->on_signal(kOfono, "org.ofono.Handsfree", "PropertyChanged", [this, prop](sd_bus_message* m) {
+            std::string name;
+            Value v;
+            if (sd_bus_message_get_path(m) != modem || !prop(m, name, v)) return;
+            if (name == "BatteryChargeLevel") { battery = int(std::clamp<int64_t>(v.i(-1), -1, 5)); tell(); }
+        });
+        // Who is there already
+        for (const char* name : {kBluez, kOfono, kObex}) {
+            const std::string n = name;
+            bus->call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                      [n](sd_bus_message* m) { return sd_bus_message_append(m, "s", n.c_str()); },
+                      [this, n](const Reply& r) {
+                          int has = 0;
+                          if (!r.ok() || sd_bus_message_read(r.m, "b", &has) < 0 || !has) return;
+                          if (n == kBluez) bluez_up();
+                          else if (n == kOfono) ofono_up();
+                          else obex_up();
+                      });
+        }
+    }
+
+    void lost() {
+        bluez_down();
+        ofono_down();
+        obex_down();
+    }
+
+    // ---- BlueZ --------------------------------------------------------------------------------------------------
+    void bluez_up() {
+        agent_registered = false;
+        bus->call(kBluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
+                  [](sd_bus_message* m) { return sd_bus_message_append(m, "os", kAgentPath, "DisplayYesNo"); },
+                  [this](const Reply& r) {
+                      if (!r.ok() && r.error != "org.bluez.Error.AlreadyExists") return;
+                      agent_registered = true;
+                      bus->call(kBluez, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent",
+                                [](sd_bus_message* m) { return sd_bus_message_append(m, "o", kAgentPath); }, {});
+                  });
+        bus->call(kBluez, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", {}, [this](const Reply& r) {
+            if (!r.ok()) return;
+            devices.clear();
+            if (sd_bus_message_enter_container(r.m, 'a', "{oa{sa{sv}}}") < 0) return;
+            while (sd_bus_message_enter_container(r.m, 'e', "oa{sa{sv}}") > 0) {
+                const char* path = nullptr;
+                std::map<std::string, Props> ifs;
+                if (sd_bus_message_read_basic(r.m, 'o', &path) < 0 || read_ifaces(r.m, ifs) < 0) return;
+                bluez_object(path, ifs);
+                sd_bus_message_exit_container(r.m);
+            }
+            if (!adapter.empty() && !powered) bus->set_property(kBluez, adapter, "org.bluez.Adapter1", "Powered", Value{true});
+            pick_modem();
+            reconnect();
+            tell();
+        });
+    }
+
+    void bluez_down() {
+        if (pending) { sd_bus_message_unref(pending); pending = nullptr; }
+        adapter.clear();
+        powered = false;
+        devices.clear();
+        connecting.clear();
+        agent_registered = false;
+        if (pairing != Pairing::Closed) set_pairing(Pairing::Closed);
+        pick_modem();
+        tell();
+    }
+
+    void bluez_object(const std::string& path, const std::map<std::string, Props>& ifs) {
+        if (auto a = ifs.find("org.bluez.Adapter1"); a != ifs.end() && (adapter.empty() || adapter == path)) {
+            adapter = path;
+            powered = a->second.count("Powered") && a->second.at("Powered").b();
+        }
+        if (auto dv = ifs.find("org.bluez.Device1"); dv != ifs.end()) {
+            Device& d = devices[path];
+            d.path = path;
+            device_props(d, dv->second);
+        }
+    }
+
+    void device_props(Device& d, const Props& p) {
+        if (auto it = p.find("Address"); it != p.end()) { d.address = it->second.s(); d.id = device_id(d.address); }
+        if (auto it = p.find("Alias"); it != p.end()) d.label = it->second.s();
+        if (auto it = p.find("Paired"); it != p.end()) d.paired = it->second.b();
+        if (auto it = p.find("Connected"); it != p.end()) d.connected = it->second.b();
+        if (auto it = p.find("Trusted"); it != p.end()) d.trusted = it->second.b();
+        if (auto it = p.find("UUIDs"); it != p.end()) d.uuids = it->second.strings();
+    }
+
+    void bluez_changed(const std::string& path, const std::string& iface, const Props& p) {
+        if (iface == "org.bluez.Adapter1" && path == adapter) {
+            if (auto it = p.find("Powered"); it != p.end()) {
+                powered = it->second.b();
+                if (powered && (pairing == Pairing::Open || pairing == Pairing::Confirm)) visible(true, 0);
+                reconnect();
+            }
+            tell();
+            return;
+        }
+        if (iface != "org.bluez.Device1" || !devices.count(path)) return;
+        Device& d = devices[path];
+        const bool was_paired = d.paired, was_connected = d.connected;
+        device_props(d, p);
+        if (!was_connected && d.connected) declined.erase(path);
+        if (!was_paired && d.paired) {
+            // Trusted: the phone reconnects later without asking again (Godwit's)
+            bus->set_property(kBluez, path, "org.bluez.Device1", "Trusted", Value{true});
+            if (pairing == Pairing::Open || pairing == Pairing::Confirm) {
+                if (confirm_timer) { bus->cancel(confirm_timer); confirm_timer = 0; }
+                close_pairing(Pairing::Done);
+            }
+        }
+        pick_modem();
+        tell();
+    }
+
+    // A paired phone in range again is asked for hands-free, as a car does; one that refused is left until it connects.
+    void reconnect() {
+        if (!powered || pairing == Pairing::Open || pairing == Pairing::Confirm) return;
+        for (auto& [path, d] : devices) {
+            if (!d.paired || d.connected || connecting.count(path) || declined.count(path)) continue;
+            connecting.insert(path);
+            const std::string p = path;
+            bus->call(kBluez, p, "org.bluez.Device1", "ConnectProfile",
+                      [](sd_bus_message* m) { return sd_bus_message_append(m, "s", kHfpAg); },
+                      [this, p](const Reply& r) {
+                          connecting.erase(p);
+                          if (!r.ok() && lower_contains(r.message, "refused")) declined.insert(p);
+                      },
+                      30000);
+        }
+    }
+
+    void visible(bool on, uint32_t seconds) {
+        if (adapter.empty()) return;
+        if (on) bus->set_property(kBluez, adapter, "org.bluez.Adapter1", "DiscoverableTimeout", Value{int64_t(seconds)});
+        bus->set_property(kBluez, adapter, "org.bluez.Adapter1", "Pairable", Value{on});
+        bus->set_property(kBluez, adapter, "org.bluez.Adapter1", "Discoverable", Value{on});
+    }
+
+    void set_pairing(Pairing p, const std::string& c = {}) {
+        pairing = p;
+        code = c;
+        tell();
+    }
+
+    void reply_pending(bool yes) {
+        if (!pending) return;
+        if (yes) sd_bus_reply_method_return(pending, "");
+        else sd_bus_reply_method_errorf(pending, "org.bluez.Error.Rejected", "Declined");
+        sd_bus_message_unref(pending);
+        pending = nullptr;
+        pending_device.clear();
+    }
+
+    void close_pairing(Pairing to) {
+        if (pairing_timer) { bus->cancel(pairing_timer); pairing_timer = 0; }
+        reply_pending(false);
+        visible(false, 0);
+        set_pairing(to);
+        reconnect();
+    }
+
+    int agent(sd_bus_message* m, const std::string& member) {
+        const char* path = nullptr;
+        const bool open = pairing == Pairing::Open || pairing == Pairing::Confirm;
+        if (member == "Release") return sd_bus_reply_method_return(m, "");
+        if (member == "Cancel") {
+            if (pending) { sd_bus_message_unref(pending); pending = nullptr; pending_device.clear(); }
+            if (open) set_pairing(Pairing::Failed);
+            return sd_bus_reply_method_return(m, "");
+        }
+        if (sd_bus_message_read_basic(m, 'o', &path) < 0) return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "bad");
+        const std::string device = path;
+        if (member == "AuthorizeService") {
+            // Services only for a paired phone, or during pairing (Godwit's agent)
+            auto it = devices.find(device);
+            if ((it != devices.end() && it->second.paired) || open) return sd_bus_reply_method_return(m, "");
+            return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "Not paired");
+        }
+        if (!open) return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "Not pairing");
+        if (member == "RequestConfirmation" || member == "RequestAuthorization") {
+            uint32_t passkey = 0;
+            const bool has = member == "RequestConfirmation" && sd_bus_message_read_basic(m, 'u', &passkey) >= 0;
+            reply_pending(false);   // a newer request replaces an older one
+            pending = sd_bus_message_ref(m);
+            pending_device = device;
+            char six[8];
+            std::snprintf(six, sizeof six, "%06u", passkey % 1000000);
+            set_pairing(Pairing::Confirm, has ? six : "");
+            return 1;   // answered when the person says
+        }
+        if (member == "DisplayPasskey" || member == "DisplayPinCode") {
+            char six[8] = "";
+            if (member == "DisplayPasskey") {
+                uint32_t passkey = 0;
+                sd_bus_message_read_basic(m, 'u', &passkey);
+                std::snprintf(six, sizeof six, "%06u", passkey % 1000000);
+            } else {
+                const char* pin = nullptr;
+                sd_bus_message_read_basic(m, 's', &pin);
+                std::snprintf(six, sizeof six, "%.6s", pin ? pin : "");
+            }
+            set_pairing(Pairing::Confirm, six);
+            return sd_bus_reply_method_return(m, "");
+        }
+        std::random_device rd;
+        if (member == "RequestPasskey") {
+            const uint32_t passkey = rd() % 1000000;
+            char six[8];
+            std::snprintf(six, sizeof six, "%06u", passkey);
+            set_pairing(Pairing::Confirm, six);
+            return sd_bus_reply_method_return(m, "u", passkey);
+        }
+        if (member == "RequestPinCode") {
+            char four[8];
+            std::snprintf(four, sizeof four, "%04u", unsigned(rd() % 10000));
+            set_pairing(Pairing::Confirm, four);
+            return sd_bus_reply_method_return(m, "s", four);
+        }
+        return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "Unknown");
+    }
+
+    // ---- oFono --------------------------------------------------------------------------------------------------
+    void ofono_up() {
+        bus->call(kOfono, "/", "org.ofono.Manager", "GetModems", {}, [this](const Reply& r) {
+            if (!r.ok()) return;
+            std::vector<std::pair<std::string, Props>> list;
+            if (read_objects(r.m, list) < 0) return;
+            modems.clear();
+            for (auto& [p, props] : list) modems[p] = props;
+            pick_modem();
+        });
+    }
+
+    void ofono_down() {
+        modems.clear();
+        pick_modem();
+    }
+
+    // The selected phone's hands-free modem, or else the first that is online and can make calls (Godwit's choice)
+    void pick_modem() {
+        std::string found;
+        const Device* sel = selected.empty() ? nullptr : device_by_id(selected);
+        for (const auto& [path, p] : modems) {
+            auto get = [&](const char* k) { auto it = p.find(k); return it == p.end() ? Value{} : it->second; };
+            const auto ifs = get("Interfaces").strings();
+            if (get("Type").s() != "hfp" || !get("Online").b() ||
+                std::find(ifs.begin(), ifs.end(), "org.ofono.VoiceCallManager") == ifs.end())
+                continue;
+            if (sel && get("Serial").s() != sel->address) continue;
+            found = path;
+            break;
+        }
+        if (found == modem) return;
+        // The link changed: what was standing on the old one ended with it
+        for (auto& [id, c] : calls) if (standing(c.state)) end(c, Ended::Link);
+        modem = found;
+        phone_muted = false;
+        signal = battery = -1;
+        op.clear();
+        if (!modem.empty()) {
+            ++session;
+            refresh_calls();
+            const auto it = modems.find(modem);
+            const std::string address = it == modems.end() ? "" : (it->second.count("Serial") ? it->second.at("Serial").s() : "");
+            if (address != book_of) forget_book();
+            book_of = address;
+            sync(false);
+        }
+        tell();
+    }
+
+    void refresh_calls() {
+        const std::string m = modem;
+        bus->call(kOfono, m, "org.ofono.VoiceCallManager", "GetCalls", {}, [this, m](const Reply& r) {
+            std::vector<std::pair<std::string, Props>> list;
+            if (!r.ok() || m != modem || read_objects(r.m, list) < 0) return;
+            for (auto& [p, props] : list) call_seen(p, props);
+            tell();
+        });
+        bus->call(kOfono, m, "org.ofono.CallVolume", "GetProperties", {}, [this, m](const Reply& r) {
+            Props p;
+            if (!r.ok() || m != modem || read_props(r.m, p) < 0) return;
+            if (p.count("Muted")) phone_muted = p["Muted"].b();
+            tell();
+        });
+        bus->call(kOfono, m, "org.ofono.NetworkRegistration", "GetProperties", {}, [this, m](const Reply& r) {
+            Props p;
+            if (!r.ok() || m != modem || read_props(r.m, p) < 0) return;
+            for (auto& [k, v] : p) network(k, v);
+            tell();
+        });
+        bus->call(kOfono, m, "org.ofono.Handsfree", "GetProperties", {}, [this, m](const Reply& r) {
+            Props p;
+            if (!r.ok() || m != modem || read_props(r.m, p) < 0) return;
+            if (p.count("BatteryChargeLevel")) battery = int(std::clamp<int64_t>(p["BatteryChargeLevel"].i(-1), -1, 5));
+            tell();
+        });
+    }
+
+    void network(const std::string& name, const Value& v) {
+        if (name == "Strength") signal = int((std::clamp<int64_t>(v.i(0), 0, 100) + 10) / 20);   // 0..100 to 0..5
+        else if (name == "Name") op = v.s();
+        else if (name == "Status" && v.s() != "registered" && v.s() != "roaming") signal = 0;
+    }
+
+    void call_seen(const std::string& path, const Props& p) {
+        auto get = [&](const char* k) { auto it = p.find(k); return it == p.end() ? std::string() : it->second.s(); };
+        const auto s = state_of(get("State"));
+        if (Call* c = call_by_path(path)) {
+            if (s == CallState::Ended) end(*c, Ended::Unset); else became(*c, s);
+            return;
+        }
+        if (s == CallState::Ended || s == CallState::Unset) return;
+        // Our own Dial, seen before its answer: the same call (one dial, one call)
+        if (Call* d = pending_dial(); d && (s == CallState::Dialling || s == CallState::Alerting) &&
+                                      (vcard::key(get("LineIdentification")) == vcard::key(d->number) || get("LineIdentification").empty())) {
+            d->path = path;
+            became(*d, s);
+            return;
+        }
+        Call c;
+        c.id = next_call++;
+        c.path = path;
+        c.out = s == CallState::Dialling || s == CallState::Alerting;
+        c.number = get("LineIdentification");
+        c.name = get("Name").empty() ? name_for(c.number) : get("Name");
+        c.state = CallState::Unset;
+        auto& in = calls[c.id] = c;
+        became(in, s);
+    }
+
+    void became(Call& c, CallState s) {
+        if (s == CallState::Active && !c.was_active) { c.was_active = true; c.active_at = std::chrono::steady_clock::now(); }
+        c.state = s;
+    }
+
+    void end(Call& c, Ended why) {
+        if (!standing(c.state)) return;
+        if (why == Ended::Unset) {
+            why = c.ours_to_end ? Ended::Local
+                : c.reason == "local" ? Ended::Local
+                : c.reason == "network" ? Ended::Network
+                : Ended::Remote;
+        }
+        c.state = CallState::Ended;
+        c.ended = why;
+        const uint32_t id = c.id;
+        bus->after(kEndedShownMs, [this, id] { if (calls.erase(id)) tell(); });
+    }
+
+    // ---- obexd: the contacts and the recent calls ---------------------------------------------------------------
+    void obex_up() {
+        if (!book_of.empty() && !syncing) sync(true);
+    }
+
+    void obex_down() {
+        if (syncing) finish("obexd went away");
+        obex_session.clear();
+    }
+
+    void forget_book() {
+        if (syncing) finish("");
+        contacts.clear();
+        recents.clear();
+        fn_contacts = fn_history = Fn::Unset;
+        read_at = {};
+        book_of.clear();
+    }
+
+    // Checked at start: the directory obexd writes the vCards into is in memory. Where it is not, nothing is read.
+    void check_memory() {
+        struct statfs s{};
+        in_memory = !cfg.vcards.empty() && statfs(cfg.vcards.c_str(), &s) == 0 &&
+                    (s.f_type == 0x01021994 /* TMPFS_MAGIC */ || s.f_type == static_cast<decltype(s.f_type)>(0x858458f6) /* RAMFS */);
+        if (!in_memory) {
+            std::fprintf(stderr, "phone: the contacts are not read: their directory is not in memory\n");
+            return;
+        }
+        // What an earlier run may have left there (a crash between the write and the unlink)
+        if (DIR* d = opendir(cfg.vcards.c_str())) {
+            while (const dirent* e = readdir(d)) {
+                const std::string n = e->d_name;
+                if (n.size() > 4 && n.compare(n.size() - 4, 4, ".vcf") == 0) unlink((cfg.vcards + "/" + n).c_str());
+            }
+            closedir(d);
+        }
+    }
+
+    void sync(bool force) {
+        if (book_of.empty() || syncing) return;
+        if (!in_memory) { fn_contacts = fn_history = Fn::Failed; tell(); return; }
+        const Device* d = device_by_address(book_of);
+        if (d && !d->uuids.empty() && std::find(d->uuids.begin(), d->uuids.end(), kPbapPse) == d->uuids.end()) {
+            fn_contacts = fn_history = Fn::NotOffered;
+            tell();
+            return;
+        }
+        (void)force;
+        syncing = true;
+        const uint64_t gen = ++sync_gen;
+        steps = {"pb", "cch"};
+        const std::string address = book_of;
+        bus->call(kObex, "/org/bluez/obex", "org.bluez.obex.Client1", "CreateSession",
+                  [address](sd_bus_message* m) {
+                      return sd_bus_message_append(m, "sa{sv}", address.c_str(), 1, "Target", "s", "PBAP");
+                  },
+                  [this, gen](const Reply& r) {
+                      if (gen != sync_gen) return;
+                      const char* s = nullptr;
+                      if (!r.ok() || sd_bus_message_read_basic(r.m, 'o', &s) < 0) {
+                          const Fn f = r.ok() ? Fn::Failed : refused_or_failed(r.error, r.message);
+                          fn_contacts = fn_history = f;
+                          finish("session");
+                          return;
+                      }
+                      obex_session = s;
+                      next(gen);
+                  },
+                  30000);
+    }
+
+    void next(uint64_t gen) {
+        if (gen != sync_gen) return;
+        if (steps.empty()) { finish(""); return; }
+        book = steps.front();
+        steps.erase(steps.begin());
+        const std::string b = book, s = obex_session;
+        bus->call(kObex, s, "org.bluez.obex.PhonebookAccess1", "Select",
+                  [b](sd_bus_message* m) { return sd_bus_message_append(m, "ss", "int", b.c_str()); },
+                  [this, gen, b](const Reply& r) {
+                      if (gen != sync_gen) return;
+                      if (!r.ok()) { book_failed(b, refused_or_failed(r.error, r.message)); next(gen); return; }
+                      pull(gen, b);
+                  });
+    }
+
+    void pull(uint64_t gen, const std::string& b) {
+        char name[64];
+        std::snprintf(name, sizeof name, "/%s-%llu.vcf", b.c_str(), static_cast<unsigned long long>(++file_serial));
+        transfer_file = cfg.vcards + name;
+        unlink(transfer_file.c_str());
+        const std::string target = transfer_file, s = obex_session;
+        bus->call(kObex, s, "org.bluez.obex.PhonebookAccess1", "PullAll",
+                  [target, b](sd_bus_message* m) {
+                      int r = sd_bus_message_append(m, "s", target.c_str());
+                      if (r < 0) return r;
+                      if ((r = sd_bus_message_open_container(m, 'a', "{sv}")) < 0) return r;
+                      if ((r = sd_bus_message_append(m, "{sv}", "Format", "s", "vcard30")) < 0) return r;
+                      if ((r = sd_bus_message_open_container(m, 'e', "sv")) < 0) return r;
+                      if ((r = sd_bus_message_append(m, "s", "Fields")) < 0) return r;
+                      if ((r = sd_bus_message_open_container(m, 'v', "as")) < 0) return r;
+                      if (b == "cch") r = sd_bus_message_append(m, "as", 4, "FN", "N", "TEL", "X-IRMC-CALL-DATETIME");
+                      else r = sd_bus_message_append(m, "as", 3, "FN", "N", "TEL");   // no ADR (section 9)
+                      if (r < 0) return r;
+                      if ((r = sd_bus_message_close_container(m)) < 0) return r;
+                      if ((r = sd_bus_message_close_container(m)) < 0) return r;
+                      return sd_bus_message_close_container(m);
+                  },
+                  [this, gen, b](const Reply& r) {
+                      if (gen != sync_gen) return;
+                      const char* t = nullptr;
+                      if (!r.ok() || sd_bus_message_read_basic(r.m, 'o', &t) < 0) {
+                          book_failed(b, r.ok() ? Fn::Failed : refused_or_failed(r.error, r.message));
+                          gone_file();
+                          next(gen);
+                          return;
+                      }
+                      transfer = t;
+                      transfer_timer = bus->after(kTransferMs, [this, gen, b] {
+                          if (gen != sync_gen || transfer.empty()) return;
+                          transfer.clear();
+                          book_failed(b, Fn::Failed);
+                          gone_file();
+                          next(gen);
+                      });
+                  });
+    }
+
+    void transfer_changed(const std::string& path, const std::string& iface, const Props& p) {
+        if (iface != "org.bluez.obex.Transfer1" || path != transfer) return;
+        auto it = p.find("Status");
+        if (it == p.end()) return;
+        const auto status = it->second.s();
+        const uint64_t gen = sync_gen;
+        if (status == "complete") {
+            transfer.clear();
+            if (transfer_timer) { bus->cancel(transfer_timer); transfer_timer = 0; }
+            std::string text;
+            {
+                std::ifstream f(transfer_file, std::ios::binary);
+                std::ostringstream all;
+                all << f.rdbuf();
+                text = all.str();
+            }
+            gone_file();   // unlinked at once: what is read lives in memory only
+            loaded(book, text);
+            next(gen);
+        } else if (status == "error") {
+            transfer.clear();
+            if (transfer_timer) { bus->cancel(transfer_timer); transfer_timer = 0; }
+            gone_file();
+            book_failed(book, Fn::Failed);
+            next(gen);
+        }
+    }
+
+    void gone_file() {
+        if (!transfer_file.empty()) unlink(transfer_file.c_str());
+        transfer_file.clear();
+    }
+
+    void book_failed(const std::string& b, Fn f) {
+        (b == "pb" ? fn_contacts : fn_history) = f;
+        tell();
+    }
+
+    void loaded(const std::string& b, const std::string& text) {
+        if (b == "pb") {
+            contacts.clear();
+            uint32_t n = 0;
+            for (auto& c : vcard::contacts(text)) contacts.push_back({"c" + std::to_string(++n), c.name, c.numbers});
+            fn_contacts = Fn::Ready;
+            // A ringing number that the book now names
+            for (auto& [id, c] : calls) if (c.name.empty()) c.name = name_for(c.number);
+        } else {
+            recents = vcard::recents(text);
+            fn_history = Fn::Ready;
+        }
+        tell();
+    }
+
+    void finish(const std::string& why) {
+        (void)why;
+        if (!obex_session.empty()) {
+            const std::string s = obex_session;
+            bus->call(kObex, "/org/bluez/obex", "org.bluez.obex.Client1", "RemoveSession",
+                      [s](sd_bus_message* m) { return sd_bus_message_append(m, "o", s.c_str()); }, {});
+        }
+        obex_session.clear();
+        transfer.clear();
+        gone_file();
+        steps.clear();
+        syncing = false;
+        ++sync_gen;
+        read_at = std::chrono::steady_clock::now();
+        // Read again while the phone is connected: a phone sends no word of a changed contact (Godwit's ten minutes)
+        if (again_timer) bus->cancel(again_timer);
+        again_timer = bus->after(int(std::min<uint32_t>(cfg.contacts_again_s, 86400)) * 1000, [this] {
+            again_timer = 0;
+            if (!modem.empty()) sync(true);
+        });
+        tell();
+    }
+
+    // ---- what the node reads ------------------------------------------------------------------------------------
+    View view() {
+        View v;
+        v.adapter = !adapter.empty() && powered;
+        for (const auto& [p, d] : devices) if (d.paired) v.devices.push_back(d);
+        std::sort(v.devices.begin(), v.devices.end(), [](const Device& a, const Device& b) {
+            return a.connected != b.connected ? a.connected : a.label < b.label;
+        });
+        const auto it = modems.find(modem);
+        const std::string address = it == modems.end() || !it->second.count("Serial") ? "" : it->second.at("Serial").s();
+        if (const Device* d = device_by_address(address)) v.selected = d->id;
+        else v.selected = selected;
+        v.session = session;
+        v.calls = modem.empty() ? Fn::Unset : Fn::Ready;
+        v.contacts = fn_contacts;
+        v.history = fn_history;
+        v.signal = modem.empty() ? -1 : signal;
+        v.battery = modem.empty() ? -1 : battery;
+        v.op = op;
+        for (const auto& [id, c] : calls) v.active.push_back(c);
+        v.phone_muted = phone_muted;
+        v.pairing = pairing;
+        v.code = code;
+        v.parked = parked;
+        return v;
+    }
+
+    Result refused(const char* why) { return Result{Said::Refused, why}; }
+
+    // Session and call checks shared by the call deeds
+    Call* the_call(uint32_t s, uint32_t id, Result& out) {
+        if (modem.empty()) { out = refused("no phone is connected for calls"); return nullptr; }
+        if (s != session) { out = refused("that was an earlier link of the phone"); return nullptr; }
+        auto it = calls.find(id);
+        if (it == calls.end() || !standing(it->second.state)) { out = Result{Said::NoSuch, "no such call"}; return nullptr; }
+        return &it->second;
+    }
+
+    void ask(const std::string& path, const char* iface, const char* member, std::function<void(Result)> done,
+             std::function<int(sd_bus_message*)> append = {}) {
+        bus->call(kOfono, path, iface, member, std::move(append), [done](const Reply& r) {
+            done(r.ok() ? Result{} : Result{Said::Refused, "the phone said no"});
+        });
+    }
+};
+
+Phone::Phone(Config config, std::function<void()> changed) : d(std::make_unique<Impl>()) {
+    d->cfg = std::move(config);
+    d->changed = std::move(changed);
+    d->self = this;
+    d->bus = std::make_unique<Bus>(d->cfg.bus, [this] { d->connected(); }, [this] { d->lost(); });
+    static const sd_bus_vtable vtable[] = {
+        SD_BUS_VTABLE_START(0),
+        SD_BUS_METHOD("Release", "", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "Release"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("RequestPinCode", "o", "s", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "RequestPinCode"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("DisplayPinCode", "os", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "DisplayPinCode"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("RequestPasskey", "o", "u", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "RequestPasskey"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("DisplayPasskey", "ouq", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "DisplayPasskey"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("RequestConfirmation", "ou", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "RequestConfirmation"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("RequestAuthorization", "o", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "RequestAuthorization"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("AuthorizeService", "os", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "AuthorizeService"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("Cancel", "", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->agent(m, "Cancel"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_VTABLE_END,
+    };
+    d->bus->add_object(kAgentPath, "org.bluez.Agent1", vtable, this);
+}
+
+Phone::~Phone() { d->bus.reset(); }
+
+void Phone::start() {
+    d->bus->run([this] { d->check_memory(); });
+    d->bus->start();
+}
+
+int Phone::agent(sd_bus_message* m, const char* member) { return d->agent(m, member); }
+
+View Phone::now() { return d->bus->ask<View>([this] { return d->view(); }, kAsk).value_or(View{}); }
+
+namespace {
+Result late() { return Result{Said::Refused, "the phone did not answer in time"}; }
+}
+
+Result Phone::dial(uint32_t session, const std::string& number, const std::string& contact) {
+    return d->bus->ask<Result>([this, session, number, contact]() -> Result {
+        auto& x = *d;
+        if (x.modem.empty()) return x.refused("no phone is connected for calls");
+        if (session != x.session) return x.refused("that was an earlier link of the phone");
+        if (number.empty() == contact.empty()) return Result{Said::Invalid, "a number or a contact, one of the two"};
+        std::string to = number;
+        std::string name;
+        if (!contact.empty()) {
+            auto it = std::find_if(x.contacts.begin(), x.contacts.end(), [&](const Contact& c) { return c.id == contact; });
+            if (it == x.contacts.end() || it->numbers.empty()) return Result{Said::NoSuch, "no such contact"};
+            to = it->numbers.front().number;
+            name = it->name;
+        }
+        if (to.find_first_not_of("+0123456789*#- ()") != std::string::npos) return Result{Said::Invalid, "not a number"};
+        // Dialled once: while a dial stands, another is refused here, never sent
+        for (const auto& [id, c] : x.calls)
+            if (c.out && (c.state == CallState::Dialling || c.state == CallState::Alerting))
+                return x.refused("a call is being dialled already");
+        Call c;
+        c.id = x.next_call++;
+        c.out = true;
+        c.state = CallState::Dialling;   // from our asking (rule 1: shown as asked, not as done)
+        c.number = to;
+        c.name = name.empty() ? x.name_for(to) : name;
+        x.calls[c.id] = c;
+        const uint32_t id = c.id;
+        const std::string m = x.modem;
+        x.bus->call(kOfono, m, "org.ofono.VoiceCallManager", "Dial",
+                    [to](sd_bus_message* msg) { return sd_bus_message_append(msg, "ss", to.c_str(), "default"); },
+                    [this, id, m](const Reply& r) {
+                        auto& x = *d;
+                        auto it = x.calls.find(id);
+                        if (it == x.calls.end() || !standing(it->second.state)) return;
+                        Call& c = it->second;
+                        const char* path = nullptr;
+                        if (r.ok() && sd_bus_message_read_basic(r.m, 'o', &path) >= 0) {
+                            if (c.path.empty()) c.path = path;
+                            x.tell();
+                            return;
+                        }
+                        if (r.error == "org.freedesktop.DBus.Error.NoReply" || r.error == "org.freedesktop.DBus.Error.Timeout" ||
+                            r.error == "org.freedesktop.DBus.Error.TimedOut") {
+                            // No answer to our Dial: the phone is asked what stands, never dialled again
+                            if (!c.path.empty()) return;
+                            x.bus->call(kOfono, m, "org.ofono.VoiceCallManager", "GetCalls", {}, [this, id](const Reply& g) {
+                                auto& x = *d;
+                                auto it = x.calls.find(id);
+                                if (it == x.calls.end() || !standing(it->second.state) || !it->second.path.empty()) return;
+                                std::vector<std::pair<std::string, Props>> list;
+                                if (g.ok()) read_objects(g.m, list);
+                                for (auto& [p, props] : list) {
+                                    if (x.call_by_path(p)) continue;
+                                    const auto s = props.count("State") ? state_of(props["State"].s()) : CallState::Unset;
+                                    const auto n = props.count("LineIdentification") ? props["LineIdentification"].s() : "";
+                                    if (standing(s) && !ringing(s) && vcard::key(n) == vcard::key(it->second.number)) {
+                                        it->second.path = p;
+                                        x.became(it->second, s);
+                                        x.tell();
+                                        return;
+                                    }
+                                }
+                                x.end(it->second, Ended::Unconfirmed);
+                                x.tell();
+                            });
+                            return;
+                        }
+                        // The phone said no to the dial
+                        x.end(c, Ended::Network);
+                        x.tell();
+                    },
+                    uint64_t(x.cfg.dial_wait_ms));
+        x.tell();
+        return Result{};
+    }, kAsk).value_or(late());
+}
+
+Result Phone::answer(uint32_t session, uint32_t call) {
+    return d->bus->ask_later<Result>([this, session, call](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (c->state == CallState::Incoming) return x.ask(c->path, "org.ofono.VoiceCall", "Answer", done);
+        if (c->state == CallState::Waiting) return x.ask(x.modem, "org.ofono.VoiceCallManager", "HoldAndAnswer", done);
+        done(x.refused("only a ringing call is answered"));
+    }, kAsk).value_or(late());
+}
+
+Result Phone::decline(uint32_t session, uint32_t call) {
+    return d->bus->ask_later<Result>([this, session, call](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (!ringing(c->state)) return done(x.refused("only a ringing call is declined; a call is hung up"));
+        c->ours_to_end = true;
+        x.ask(c->path, "org.ofono.VoiceCall", "Hangup", done);
+    }, kAsk).value_or(late());
+}
+
+Result Phone::hang_up(uint32_t session, uint32_t call) {
+    return d->bus->ask_later<Result>([this, session, call](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (ringing(c->state)) return done(x.refused("a ringing call is declined, not hung up"));
+        if (c->path.empty()) return done(x.refused("the phone has not confirmed the dial yet"));
+        c->ours_to_end = true;
+        x.ask(c->path, "org.ofono.VoiceCall", "Hangup", done);
+    }, kAsk).value_or(late());
+}
+
+Result Phone::hold(uint32_t session, uint32_t call) {
+    return d->bus->ask_later<Result>([this, session, call](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (c->state != CallState::Active) return done(x.refused("only an active call is held"));
+        x.ask(x.modem, "org.ofono.VoiceCallManager", "SwapCalls", done);
+    }, kAsk).value_or(late());
+}
+
+Result Phone::swap(uint32_t session, uint32_t call) {
+    return d->bus->ask_later<Result>([this, session, call](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (c->state != CallState::Active && c->state != CallState::Held) return done(x.refused("nothing to swap with"));
+        x.ask(x.modem, "org.ofono.VoiceCallManager", "SwapCalls", done);
+    }, kAsk).value_or(late());
+}
+
+Result Phone::tones(uint32_t session, uint32_t call, const std::string& digits) {
+    return d->bus->ask_later<Result>([this, session, call, digits](std::function<void(Result)> done) {
+        auto& x = *d;
+        Result out;
+        Call* c = x.the_call(session, call, out);
+        if (!c) return done(out);
+        if (c->state != CallState::Active) return done(x.refused("tones go to an active call"));
+        if (digits.empty() || digits.find_first_not_of("0123456789*#ABCD") != std::string::npos)
+            return done(Result{Said::Invalid, "digits, * and # only"});
+        x.ask(x.modem, "org.ofono.VoiceCallManager", "SendTones", done,
+              [digits](sd_bus_message* m) { return sd_bus_message_append(m, "s", digits.c_str()); });
+    }, kAsk).value_or(late());
+}
+
+ContactPage Phone::contacts(uint32_t session, const std::string& query, uint32_t from, uint32_t count) {
+    return d->bus->ask<ContactPage>([this, session, query, from, count]() -> ContactPage {
+        auto& x = *d;
+        ContactPage out;
+        if (x.modem.empty() || session != x.session || x.fn_contacts != Fn::Ready) { out.said = Said::Refused; return out; }
+        // Opening the phone reads it again, when the last read is a minute old (Godwit's "when Phone opens")
+        if (from == 0 && !x.syncing && std::chrono::steady_clock::now() - x.read_at > std::chrono::minutes(1)) x.sync(true);
+        const auto digits = vcard::key(query);
+        std::vector<const Contact*> hits;
+        for (const auto& c : x.contacts) {
+            bool hit = query.empty() || lower_contains(c.name, query);
+            if (!hit && digits.size() >= 3)
+                for (const auto& n : c.numbers) hit = hit || vcard::key(n.number).find(digits) != std::string::npos;
+            if (hit) hits.push_back(&c);
+        }
+        out.total = uint32_t(hits.size());
+        for (uint32_t i = from; i < hits.size() && out.rows.size() < std::min<uint32_t>(count, 10); ++i) out.rows.push_back(*hits[i]);
+        return out;
+    }, kAsk).value_or(ContactPage{Said::Refused});
+}
+
+RecentPage Phone::recents(uint32_t session, uint32_t from, uint32_t count) {
+    return d->bus->ask<RecentPage>([this, session, from, count]() -> RecentPage {
+        auto& x = *d;
+        RecentPage out;
+        if (x.modem.empty() || session != x.session || x.fn_history != Fn::Ready) { out.said = Said::Refused; return out; }
+        out.total = uint32_t(x.recents.size());
+        const std::time_t now = std::time(nullptr);
+        for (uint32_t i = from; i < x.recents.size() && out.rows.size() < std::min<uint32_t>(count, 10); ++i) {
+            const auto& r = x.recents[i];
+            RecentRow row;
+            row.out = r.kind == vcard::Kind::Out;
+            row.missed = r.kind == vcard::Kind::Missed;
+            row.number = r.number;
+            row.name = r.name.empty() ? x.name_for(r.number) : r.name;
+            row.ago_s = r.when && r.when <= now ? uint32_t(now - r.when) : 0;
+            out.rows.push_back(row);
+        }
+        return out;
+    }, kAsk).value_or(RecentPage{Said::Refused});
+}
+
+Result Phone::pairing_open(uint32_t seconds) {
+    return d->bus->ask<Result>([this, seconds]() -> Result {
+        auto& x = *d;
+        if (!x.parked) return x.refused("pairing opens only while the car is parked");
+        if (x.adapter.empty()) return x.refused("there is no Bluetooth adapter");
+        if (seconds == 0 || seconds > 600) return Result{Said::Invalid, "seconds: 1 to 600"};
+        x.reply_pending(false);
+        if (x.pairing_timer) x.bus->cancel(x.pairing_timer);
+        x.visible(true, seconds);
+        x.set_pairing(Pairing::Open);
+        x.pairing_timer = x.bus->after(int(seconds) * 1000, [this] {
+            auto& x = *d;
+            x.pairing_timer = 0;
+            if (x.pairing == Pairing::Open || x.pairing == Pairing::Confirm || x.pairing == Pairing::Failed) x.close_pairing(Pairing::Closed);
+        });
+        return Result{};
+    }, kAsk).value_or(late());
+}
+
+Result Phone::pairing_confirm(const std::string& device, bool yes) {
+    return d->bus->ask<Result>([this, device, yes]() -> Result {
+        auto& x = *d;
+        // Only the request that stands: a Yes after a Cancel changes nothing
+        auto it = x.devices.find(x.pending_device);
+        if (!x.pending || it == x.devices.end() || it->second.id != device) return x.refused("no pairing of that phone is waiting");
+        const std::string path = x.pending_device;
+        x.reply_pending(yes);
+        if (!yes) { x.set_pairing(Pairing::Open); return Result{}; }
+        // If the phone gives up after our Yes, BlueZ may not say so (Godwit's 30 s)
+        x.confirm_timer = x.bus->after(kConfirmMs, [this, path] {
+            auto& x = *d;
+            x.confirm_timer = 0;
+            auto it = x.devices.find(path);
+            if (x.pairing == Pairing::Confirm && (it == x.devices.end() || !it->second.paired)) x.set_pairing(Pairing::Failed);
+        });
+        return Result{};
+    }, kAsk).value_or(late());
+}
+
+Result Phone::select(const std::string& device) {
+    return d->bus->ask<Result>([this, device]() -> Result {
+        auto& x = *d;
+        Device* dv = x.device_by_id(device);
+        if (!dv || !dv->paired) return Result{Said::NoSuch, "no such paired phone"};
+        x.selected = device;
+        x.pick_modem();
+        x.tell();
+        return Result{};
+    }, kAsk).value_or(late());
+}
+
+Result Phone::forget(const std::string& device) {
+    return d->bus->ask_later<Result>([this, device](std::function<void(Result)> done) {
+        auto& x = *d;
+        Device* dv = x.device_by_id(device);
+        if (!dv || x.adapter.empty()) return done(Result{Said::NoSuch, "no such phone"});
+        const std::string path = dv->path, address = dv->address;
+        // What memory held of it goes at once, whatever BlueZ answers
+        if (x.book_of == address) x.forget_book();
+        if (x.selected == device) x.selected.clear();
+        x.bus->call(kBluez, x.adapter, "org.bluez.Adapter1", "RemoveDevice",
+                    [path](sd_bus_message* m) { return sd_bus_message_append(m, "o", path.c_str()); },
+                    [this, done](const Reply& r) {
+                        d->tell();
+                        done(r.ok() ? Result{} : Result{Said::Refused, "Bluetooth did not remove the bond"});
+                    });
+    }, kAsk).value_or(late());
+}
+
+Result Phone::car(bool parked, uint32_t lasts_ms) {
+    return d->bus->ask<Result>([this, parked, lasts_ms]() -> Result {
+        auto& x = *d;
+        if (x.parked_timer) { x.bus->cancel(x.parked_timer); x.parked_timer = 0; }
+        x.parked = parked;
+        if (parked && lasts_ms) x.parked_timer = x.bus->after(int(lasts_ms), [this] {
+            auto& x = *d;
+            x.parked_timer = 0;
+            x.parked = false;
+            if (x.pairing == Pairing::Open || x.pairing == Pairing::Confirm) x.close_pairing(Pairing::Closed);
+            x.tell();
+        });
+        if (!parked && (x.pairing == Pairing::Open || x.pairing == Pairing::Confirm)) x.close_pairing(Pairing::Closed);
+        x.tell();
+        return Result{};
+    }, kAsk).value_or(late());
+}
+
+}  // namespace phone

@@ -1,0 +1,152 @@
+// The phone (plugin 28, `system.phone`, IVX-IMP-003 v0.2 §4, v0.1 §3): hands-free calls over Bluetooth, the one owner of
+// Bluetooth in the car. The presenter speaks D-Bus to BlueZ, oFono and obexd, and this model to everything of ours.
+// A deed is done when the phone's own state says so, never before (rule 1). Contacts and calls are in memory only, while the phone
+// is connected; nothing of them is written to disk or to a log. Apache-2.0; parts ported from TrailCurrentGodwit (MIT, NOTICE).
+package system.phone
+
+import system.ivx_plugin.*
+
+enum PhoneFunction {                // calls, contacts, history: what the phone gives
+    PHONE_FUNCTION_UNSET = 0
+    PHONE_READY = 1
+    PHONE_NOT_OFFERED = 2           // the phone has no such profile
+    PHONE_REFUSED = 3               // the person said no on the phone (contacts' permission)
+    PHONE_FAILED = 4                // asked and failed; asked again as Godwit does (connect, open, every 10 minutes)
+}
+enum PhoneCallState {               // oFono's six, and ended
+    PHONE_CALL_STATE_UNSET = 0
+    PHONE_INCOMING = 1
+    PHONE_WAITING = 2               // a second call while one stands
+    PHONE_DIALLING = 3              // from our asking until oFono's own call object exists, then oFono's
+    PHONE_ALERTING = 4              // it rings at the other side
+    PHONE_ACTIVE = 5
+    PHONE_HELD = 6
+    PHONE_ENDED = 7                 // see `ended`
+}
+enum PhoneEnded {
+    PHONE_ENDED_UNSET = 0
+    PHONE_ENDED_LOCAL = 1           // hung up or declined here
+    PHONE_ENDED_REMOTE = 2          // the other side
+    PHONE_ENDED_NETWORK = 3
+    PHONE_ENDED_LINK = 4            // the Bluetooth link went away during it
+    PHONE_ENDED_UNCONFIRMED = 5     // a dial the phone never confirmed: settled by asking the phone, never by dialling again
+}
+enum PhoneDirection { PHONE_DIRECTION_UNSET = 0  PHONE_IN = 1  PHONE_OUT = 2 }
+enum PhoneSound { PHONE_SOUND_UNSET = 0  PHONE_SOUND_CAR = 1  PHONE_SOUND_HANDSET = 2  PHONE_SOUND_NONE = 3 }
+enum PhonePairing {
+    PHONE_PAIRING_UNSET = 0
+    PHONE_PAIRING_CLOSED = 1
+    PHONE_PAIRING_OPEN = 2          // visible and pairable, for `seconds`; only parked
+    PHONE_PAIRING_CONFIRM = 3       // a phone asks: both screens show the six digits
+    PHONE_PAIRING_DONE = 4
+    PHONE_PAIRING_FAILED = 5
+}
+
+message PhoneDevice {
+    string device [max_size:24]             // an opaque id of this unit's; never the phone's address in a log
+    string label [max_size:48]              // the name the phone gives itself: shown, never an identity
+    bool connected
+    bool selected                           // the phone for calls (and for projection, IVX-CON §3.1)
+}
+message PhoneCall {
+    uint32 call                             // within the session
+    PhoneDirection direction
+    PhoneCallState state
+    PhoneEnded ended
+    string number [max_size:32]
+    string name [max_size:48]               // when the phone's book has it
+    uint32 since_s                          // seconds since it became active; 0 before
+    PhoneSound sound
+    bool phone_muted                        // the handset's own mute (CallVolume), read only
+}
+message PhoneState {
+    PluginStamp stamp
+    bool adapter                            // powered
+    repeated PhoneDevice devices [max_count:8]
+    uint32 session                          // of the selected phone's link; a new link is a new session (CON-02)
+    PhoneFunction calls
+    PhoneFunction contacts
+    PhoneFunction history
+    int32 signal                            // 0 to 5; -1 not given
+    int32 battery                           // 0 to 5; -1 not given
+    string carrier [max_size:32]            // the network's name ("operator" is a C++ keyword: nanopb's field would not compile)
+    repeated PhoneCall active [max_count:3]
+    bool muted                              // our microphone's link in the audio graph (ivx-audiod), not the phone's
+    PhonePairing pairing
+    string code [max_size:8]                // the six digits while CONFIRM
+    bool parked                             // as the car reports it; pairing opens only parked
+}
+
+message PhoneContact { string contact [max_size:16]  string name [max_size:48]  repeated PhoneNumber numbers [max_count:4] }
+message PhoneNumber { string label [max_size:16]  string number [max_size:32] }
+message PhoneRecent { PhoneDirection direction  bool missed  string number [max_size:32]  string name [max_size:48]  uint32 ago_s }
+
+message PhoneNow { }
+message PhoneDial { uint32 session  string number [max_size:32]  string contact [max_size:16]  uint32 request }   // one of the two
+// One request message per operation: Theia dispatches a call by its request's type, so operations that shared one message
+// could not be told apart (claudia, step 3; revisor's word pending). The same fields as the one message had.
+message PhoneAnswerAsk { uint32 session  uint32 call  uint32 request }
+message PhoneDeclineAsk { uint32 session  uint32 call  uint32 request }
+message PhoneHangUpAsk { uint32 session  uint32 call  uint32 request }
+message PhoneHoldAsk { uint32 session  uint32 call  uint32 request }
+message PhoneSwapAsk { uint32 session  uint32 call  uint32 request }
+message PhoneTones { uint32 session  uint32 call  string digits [max_size:32] }
+message PhoneMute { bool on }
+message PhoneSoundTo { uint32 session  PhoneSound sound }
+message PhoneContactsAsk { uint32 session  string query [max_size:32]  uint32 from  uint32 count }   // a page, never the book (SEC-P08)
+message PhoneContacts { PluginReason reason  uint32 total  repeated PhoneContact rows [max_count:10] }
+message PhoneRecentsAsk { uint32 session  uint32 from  uint32 count }
+message PhoneRecents { PluginReason reason  uint32 total  repeated PhoneRecent rows [max_count:10] }
+message PhonePairingOpen { uint32 seconds }
+message PhonePairingConfirm { string device [max_size:24]  bool yes }
+message PhoneSelectAsk { string device [max_size:24] }
+message PhoneForgetAsk { string device [max_size:24] }
+message PhoneCar { bool parked  uint32 lasts_ms }
+message PhoneProfileAsk { string uuid [max_size:40]  string role [max_size:16] }   // M5: Android Auto's wireless start (§3)
+message PhoneProfileAnswer { PluginReason reason  string handoff [max_size:96] }   // the socket where the RFCOMM descriptor is handed over
+message PhoneAnswer { PluginReason reason  PhoneState state }
+
+interface senderReceiver PhoneEvents  { data PhoneState phone_state }
+interface clientServer   PhoneControl {
+    operation Now(in request: PhoneNow) returns PhoneState                        // reads
+    operation Dial(in request: PhoneDial) returns PhoneAnswer                     // dialled once
+    operation Answer(in request: PhoneAnswerAsk) returns PhoneAnswer
+    operation Decline(in request: PhoneDeclineAsk) returns PhoneAnswer               // a ring only; HangUp never declines
+    operation HangUp(in request: PhoneHangUpAsk) returns PhoneAnswer
+    operation Hold(in request: PhoneHoldAsk) returns PhoneAnswer
+    operation Swap(in request: PhoneSwapAsk) returns PhoneAnswer
+    operation Tones(in request: PhoneTones) returns PhoneAnswer
+    operation Mute(in request: PhoneMute) returns PhoneAnswer
+    operation SoundTo(in request: PhoneSoundTo) returns PhoneAnswer
+    operation Contacts(in request: PhoneContactsAsk) returns PhoneContacts         // reads, from memory
+    operation Recents(in request: PhoneRecentsAsk) returns PhoneRecents            // reads, from memory
+    operation PairingOpen(in request: PhonePairingOpen) returns PhoneAnswer        // refused unless parked
+    operation PairingConfirm(in request: PhonePairingConfirm) returns PhoneAnswer
+    operation Select(in request: PhoneSelectAsk) returns PhoneAnswer
+    operation Forget(in request: PhoneForgetAsk) returns PhoneAnswer               // the bond, and what memory held of it
+    operation Car(in request: PhoneCar) returns PhoneAnswer                        // the car's state's stand-in
+    operation RegisterProfile(in request: PhoneProfileAsk) returns PhoneProfileAnswer   // built when M5's wireless step begins
+}
+
+node atomic PhonePlugin {         // the presenter (the plugin convention names it <Cls>Plugin)
+    tipc type=0xd0495301 instance=28
+    requires_timers
+    reporting = true
+    ports {
+        server control provides PhoneControl
+        sender events  provides PhoneEvents
+    }
+    params {
+        bus: string = "system"                  // the D-Bus of BlueZ, oFono and obexd; tests give a private one's address
+        contacts_again_s: uint32 = 600          // the contacts read again while connected (Godwit's ten minutes)
+    }
+}
+
+node atomic PhoneView {
+    tipc type=0xd0495302 instance=28
+    reporting = true
+    ports {
+        client control requires PhoneControl
+        receiver events requires PhoneEvents
+    }
+}

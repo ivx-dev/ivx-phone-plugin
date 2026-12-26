@@ -1,0 +1,18 @@
+# Phone (IVX-IMP-003 v0.2): hands-free calls over Bluetooth; the one owner of Bluetooth in the car. README.md
+name: phone
+id: 28                     # ivx manifests/addresses.yaml
+version: 0.1.0
+category: phone
+description: hands-free calls from the selected phone, its contacts and recent calls, in memory only
+targets: [ivx]
+needs: [ivx-view/2]
+view:
+  title: Phone
+  library: libPhoneView.so
+  qml: Phone.View
+  icon: phone
+  order: 13
+  presentations: [{id: full, kind: full}, {id: card, kind: card, compact: true}]
+system:
+  folders: [run]           # tmpfs only (RuntimeDirectory=ivx-phone): a vCard lives there for the moment it is read
+  memory_mb: 64
