@@ -3,11 +3,13 @@
   "nodes": {
     "phone_plugin": {
       "bus": "system",
-      "contacts_again_s": 600
+      "contacts_again_s": 600,
+      "aa_handoff": "/run/ivx-plugins/android-auto/bt-handoff"
     },
     "process": {
       "bus": "system",
-      "contacts_again_s": 600
+      "contacts_again_s": 600,
+      "aa_handoff": "/run/ivx-plugins/android-auto/bt-handoff"
     }
   },
   "aliases": {
