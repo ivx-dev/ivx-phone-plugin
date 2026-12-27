@@ -1,0 +1,56 @@
+diff --git a/.bazelignore b/.bazelignore
+index 0009e66..d0615a1 100644
+--- a/.bazelignore
++++ b/.bazelignore
+@@ -13,3 +13,4 @@ plugins/notices
+ plugins/fm_radio
+ plugins/profile
+ plugins/google
++plugins/phone
+diff --git a/MODULE.bazel b/MODULE.bazel
+index 6150c75..da321f8 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -216,3 +216,10 @@ local_path_override(
+     module_name = "google",
+     path = "plugins/google",
+ )
++
++# SCRATCH ONLY (claudia, M4 step 5): the phone plugin from its scratch tree, for the view's pictures. Never pushed.
++bazel_dep(name = "phone", version = "0.1.0", dev_dependency = True)
++local_path_override(
++    module_name = "phone",
++    path = "../ivx-phone-plugin",   # where this repository is
++)
+diff --git a/tests/node-plugin/BUILD.bazel b/tests/node-plugin/BUILD.bazel
+index 11fd051..d689ef0 100644
+--- a/tests/node-plugin/BUILD.bazel
++++ b/tests/node-plugin/BUILD.bazel
+@@ -117,3 +117,27 @@ home_test({"agenda": "nina_agenda", "timers": "nina_timers", "narration": "nina_
+ })
+ 
+ node_plugin("google", "Google")
++
++# SCRATCH ONLY (claudia, M4 step 5; never pushed): the phone's view and its pictures, with the presenter on a private bus with
++# the stand-ins. Not node_plugin's general check: that would start the presenter with no bus given, and it would reach the
++# machine's own system bus.
++_PHONE = [
++    ":phone_check",
++    "@pero_theia//platform/supervisor/main:supervisor",
++    "//audiod:ivx-audiod-fixture",
++    ":core_host",
++    "@phone//:phone.tar",
++    "@phone//apps/PhonePlugin/main:phone",
++    "@phone//:config/phone.json",
++    "@phone//tests/standins:standins/standin.py",
++]
++
++sh_test(
++    name = "phone_pictures",
++    testonly = True,
++    srcs = ["//tests/plugin:run.sh"],
++    args = ["$(rootpath %s)" % p for p in _PHONE],
++    data = _PHONE + ["@phone//tests/standins:standins", "@noble_pipewire//:ROOT", "@noble_pipewire//:runtime", "@roboto_flex//file"],
++    size = "medium",
++    tags = ["block-network", "resources:tipc:1"],
++)

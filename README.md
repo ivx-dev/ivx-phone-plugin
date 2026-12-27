@@ -22,6 +22,20 @@ One case: `--test_env=PHONE_CASE=<case>`.
 The controls are run by hand, not in CI: `tests/service/controls.py` breaks one place of the presenter per case and the
 case must fail (`controls: all hold`). It rebuilds once per control. `tests/standins` has its own tests and controls.
 
+## The view and its pictures
+
+`qml/` is the view, of IVI Core's catalog only: `Card.qml` on Home, `Simple.qml` in a third of the screen, `Full.qml` from two
+thirds on (Core exchanges them by the pane's step), and `Talk.qml`, what the three read of the state. `apps/PhoneView/` is the
+view's node: the presenter's state in words (`list` holds the calls: `active` is Core's own flag), and each button an operation.
+Contacts and recent calls are asked a page at a time and kept by nobody.
+
+The pictures are taken by ivx-hmi's IVI Core host (`tests/node-plugin`), with the presenter on a private bus with the
+stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone.cpp` in
+`tests/node-plugin/own/`, then `scripts/bazel test //tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
+of six moments (no phone, idle, a ring, a call, ended, contacts), in the test's outputs. Its controls:
+`IVX_HMI=<that tree> tests/view/controls.py`. The phone is not in ivx-hmi's general plugin check: started with no bus given,
+the presenter would reach the machine's own system bus.
+
 ## Where the presenter's rules come from
 
 | rule | from |
