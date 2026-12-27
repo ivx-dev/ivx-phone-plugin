@@ -202,6 +202,14 @@ class Case(unittest.TestCase):
         self.assertEqual(self.r.seen("PropertyChanged", MODEM)[-1][1:], ("org.ofono.CallVolume", "PropertyChanged",
                                                                          ("Muted", True)))
 
+    def test_muted_not_implemented(self):
+        """oFono 2.19's hands-free driver has no mute: CallVolume answers Muted with NotImplemented, nothing changes"""
+        self.active_call()
+        with self.assertRaises(GLib.Error) as e:
+            self.r.call("org.ofono", MODEM, "org.ofono.CallVolume", "SetProperty", "sv", ("Muted", GLib.Variant("b", True)))
+        self.assertIn("org.ofono.Error.NotImplemented", dbus_error(e.exception))
+        self.assertFalse(self.r.call("org.ofono", MODEM, "org.ofono.CallVolume", "GetProperties")[0]["Muted"])
+
     def test_network_drops_the_call(self):
         path = self.active_call()
         self.r.do("org.ofono", "far_hangup", reason="network")

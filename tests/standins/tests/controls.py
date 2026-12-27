@@ -16,6 +16,7 @@ CONTROLS = {
     "Case.test_far_side_hangs_up": ["far_hangup"],
     "Case.test_modem_gone_during_a_call": ["modem_gone"],
     "Case.test_handset_mute_is_told": ["handset_mute"],
+    "Case.test_muted_not_implemented": ["mute_driver"],
     "Case.test_network_drops_the_call": ["far_hangup"],
     "Case.test_dial_never_answered": ["unanswered"],
     "Case.test_signal_operator_battery": ["network"],

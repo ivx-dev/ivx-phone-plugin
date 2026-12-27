@@ -50,6 +50,7 @@ BREAKS = {
     "after": "--after is not kept: the names are owned at once",
     "profile": "a profile's connection is never handed over",
     "handset_mute": "the handset's mute is not told",
+    "mute_driver": "CallVolume.Muted is set, as no hands-free driver of oFono 2.19 does",
     "set_log": "a property set is not logged",
     "unanswered": "a Dial left unanswered is answered after all",
     "network": "a change of the network or the battery is not told",
@@ -645,6 +646,13 @@ class Ofono(Daemon):
         return self.v(self.modems[path]["volume"])
 
     def on_CallVolume_SetProperty(self, path, name, value, sender=None):
+        # oFono 2.19's hands-free driver has no mute (drivers/hfpmodem/call-volume.c, .mute = NULL): src/call-volume.c
+        # answers Muted with NotImplemented on every phone (ivx-image's reading, revisor's ruling, step 6)
+        if name == "Muted" and "mute_driver" not in broken:
+            raise Err("org.ofono.Error.NotImplemented")
+        self.volume(path, name, value)
+
+    def volume(self, path, name, value):
         self.modems[path]["volume"][name] = value
         self.told(path, "org.ofono.CallVolume", name, value)
 
@@ -886,7 +894,7 @@ class Ofono(Daemon):
         """The person mutes on the phone itself: CallVolume tells it."""
         if "handset_mute" in broken:
             return {}
-        self.on_CallVolume_SetProperty(self.only_modem(modem), "Muted", on)
+        self.volume(self.only_modem(modem), "Muted", on)
         return {}
 
     def do_refuse_dial(self, error="org.ofono.Error.Failed", modem=None):
