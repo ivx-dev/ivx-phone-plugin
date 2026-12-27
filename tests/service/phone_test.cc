@@ -1019,15 +1019,20 @@ static void mute_on_the_car_side() {
     m.on = true;
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK && r.now().muted);
     CHECK(r.called("SetProperty", "Muted") == 0);   // never asked of oFono
-    // The call ends: the turn given back, the microphone muted again by the service, and no longer shown muted
-    m.on = false;
-    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    // A muted call ends: its mute is over with the turn, no longer shown, and the microphone is not heard on the way
     from = a.seen.size();
     CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
     CHECK(r.until([&](const PhoneState& st) { return !st.muted && !r.call(st, PHONE_ACTIVE); }));
-    CHECK(a.wait_for("callmute on\n", from, 3000));
+    sleep_ms(500);
+    CHECK(a.seen.find("callmute off", from) == std::string::npos);
     m.on = true;
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
+    // The next call begins unmuted; ended unmuted, the service mutes its microphone again
+    const uint32_t next = answered_call(r, s);
+    CHECK(a.wait_for("callmute off\n", from, 3000) && !r.now().muted);
+    from = a.seen.size();
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, next)).reason == PLUGIN_OK);
+    CHECK(a.wait_for("callmute on\n", from, 3000));
 }
 
 // Step 6: the audio service restarted during a muted call: it keeps the mute until the holder speaks, and the presenter
