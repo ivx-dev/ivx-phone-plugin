@@ -1,3 +1,5 @@
 module Phone.View
 Simple 1.0 Simple.qml
 Full 1.0 Full.qml
+Card 1.0 Card.qml
+Talk 1.0 Talk.qml

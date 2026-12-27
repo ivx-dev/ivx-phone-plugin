@@ -865,7 +865,9 @@ struct Phone::Impl {
         View v;
         v.adapter = !adapter.empty() && powered;
         // The paired phones, and the one asking to pair while it asks (PairingConfirm names it)
-        for (const auto& [p, d] : devices) if (d.paired || (pending && p == pending_device)) v.devices.push_back(d);
+        for (const auto& [p, d] : devices) if (d.paired && !(pending && p == pending_device)) v.devices.push_back(d);
+        // The phone that asks to pair comes last: the view shows its digits as that one's
+        if (auto it = devices.find(pending_device); pending && it != devices.end()) v.devices.push_back(it->second);
         std::sort(v.devices.begin(), v.devices.end(), [](const Device& a, const Device& b) {
             return a.connected != b.connected ? a.connected : a.label < b.label;
         });

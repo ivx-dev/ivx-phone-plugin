@@ -85,7 +85,7 @@ message PhoneRecent { PhoneDirection direction  bool missed  string number [max_
 message PhoneNow { }
 message PhoneDial { uint32 session  string number [max_size:32]  string contact [max_size:16]  uint32 request }   // one of the two
 // One request message per operation: Theia dispatches a call by its request's type, so operations that shared one message
-// could not be told apart (claudia, step 3; revisor's word pending). The same fields as the one message had.
+// could not be told apart (claudia, step 3; accepted by revisor). The same fields as the one message had.
 message PhoneAnswerAsk { uint32 session  uint32 call  uint32 request }
 message PhoneDeclineAsk { uint32 session  uint32 call  uint32 request }
 message PhoneHangUpAsk { uint32 session  uint32 call  uint32 request }

@@ -1,15 +1,156 @@
 import IVX.Catalog
+import QtQml
 
-// The expanded view in a third of the screen: the one thing that a person does here, large. What is chosen or open is in
-// the state and not in this file: Full.qml takes its place when there is more room (ivi-core/README.md, two faces).
+// In a third of the screen: the one thing that a person does now, large (v0.1 section 3, IVX-IMP-003 v0.2 section 7). A ring:
+// who, Answer and Decline, and the dial's press. A call: who, the time, End, Mute, the tones, the sound to the handset. Idle: the
+// last five calls as large rows and one key to the number pad. No phone: how to pair one, while parked. Full.qml takes its place
+// from two thirds of the screen on; what is chosen is in the presenter's state, not here.
 Content {
     id: simple
-    line: qsTr("Counting")
+    readonly property Talk talk: Talk { model: simple.model }
+    property bool pad: false          // the number pad, or the tones' pad in a call
+    property var recent: []           // a page of the phone's recent calls, asked again when it changes; kept by nobody
+    property string typed: ""         // the number typed on the pad, once the typing has ended
 
+    function refresh() {
+        if (!talk.idle || talk.state.history !== "ready") return (recent = [])
+        talk.ask("recents", {from: 0, count: 5}, (came, reply) => { if (came && reply.done) simple.recent = reply.rows })
+    }
+    property Connections watch: Connections {
+        target: simple.talk
+        function onIdleChanged() { simple.refresh() }
+    }
+    Component.onCompleted: refresh()
+
+    line: talk.connected ? talk.phone : ""
+
+    Trouble { visible: talk.trouble !== ""; text: talk.trouble }
+
+    // No phone
+    Heading { visible: !talk.connected && talk.pairing !== "confirm"; text: qsTr("No phone") }
+    Text {
+        visible: !talk.connected && talk.pairing !== "open" && talk.pairing !== "confirm"
+        text: talk.parked ? qsTr("Pair a phone: the car becomes visible to it for two minutes.")
+                          : qsTr("A phone is paired while the car is parked.")
+    }
     Button {
-        objectName: "phone.play"
-        text: qsTr("Add one to %1").arg(simple.model.state.count ?? 0)
-        enabled: simple.model.available
-        onPressed: simple.model.call("add", {more: 1})
+        objectName: "phone.pair"
+        visible: !talk.connected && talk.pairing !== "open" && talk.pairing !== "confirm"
+        text: qsTr("Pair a phone")
+        enabled: talk.available && talk.parked
+        onPressed: talk.ask("pairing_open", {seconds: 120})
+    }
+    Text { visible: talk.pairing === "open"; text: qsTr("The car is visible. On the phone, choose it in Bluetooth.") }
+
+    // A phone asks to pair: both screens show the six digits
+    Heading { visible: talk.pending !== null; text: qsTr("Pair with %1?").arg(talk.pending ? talk.pending.label : "") }
+    Heading { objectName: "phone.code"; visible: talk.pending !== null; text: talk.state.code ?? "" }
+    Text { visible: talk.pending !== null; text: qsTr("The same six digits are on the phone.") }
+    Controls {
+        visible: talk.pending !== null
+        Button { objectName: "phone.pair.yes"; text: qsTr("Pair"); onPressed: talk.ask("pairing_confirm", {device: talk.pending.device, yes: true}) }
+        Button { objectName: "phone.pair.no"; text: qsTr("No"); ghost: true; onPressed: talk.ask("pairing_confirm", {device: talk.pending.device, yes: false}) }
+    }
+
+    // A ring
+    Heading { objectName: "phone.ringing"; visible: talk.ringing !== null; text: talk.who(talk.ringing) }
+    Text {
+        visible: talk.ringing !== null
+        text: talk.ringing && talk.ringing.name ? qsTr("%1 · calling you").arg(talk.ringing.number) : qsTr("Calling you")
+    }
+    Controls {
+        visible: talk.ringing !== null
+        Button { objectName: "phone.answer"; text: qsTr("Answer"); enabled: talk.available; onPressed: talk.ask("answer", {call: talk.ringing.call}) }
+        Button { objectName: "phone.decline"; text: qsTr("Decline"); ghost: true; enabled: talk.available; onPressed: talk.ask("decline", {call: talk.ringing.call}) }
+    }
+    Note { visible: talk.ringing !== null; text: qsTr("Press the dial to answer.") }
+
+    // A second call while one stands: Answer holds the first
+    Row {
+        visible: talk.waiting !== null
+        label: qsTr("%1 is waiting").arg(talk.who(talk.waiting))
+        Button { objectName: "phone.waiting.answer"; text: qsTr("Answer"); onPressed: talk.ask("answer", {call: talk.waiting.call}) }
+        Button { objectName: "phone.waiting.decline"; text: qsTr("Decline"); ghost: true; onPressed: talk.ask("decline", {call: talk.waiting.call}) }
+    }
+
+    // A call
+    Heading { objectName: "phone.who"; visible: talk.ringing === null && talk.current !== null; text: talk.who(talk.current) }
+    Text { objectName: "phone.status"; visible: talk.ringing === null && talk.current !== null; text: talk.status(talk.current) }
+    Controls {
+        visible: talk.ringing === null && talk.current !== null
+        Button { objectName: "phone.end"; text: qsTr("End"); enabled: talk.available; onPressed: talk.ask("hang_up", {call: talk.current.call}) }
+        Button {
+            objectName: "phone.mute"
+            text: talk.state.muted ? qsTr("Unmute") : qsTr("Mute")
+            ghost: true
+            enabled: talk.available && talk.current !== null && talk.current.state === "active"
+            onPressed: talk.ask("mute", {on: !talk.state.muted})
+        }
+    }
+    // Controls do not wrap: the second row of a call's buttons
+    Controls {
+        visible: talk.ringing === null && talk.current !== null
+        Button {
+            objectName: "phone.tones"
+            text: qsTr("Keypad")
+            ghost: true
+            enabled: talk.current !== null && talk.current.state === "active"
+            onPressed: simple.pad = !simple.pad
+        }
+        Button {
+            objectName: "phone.handset"
+            text: talk.current && talk.current.sound === "handset" ? qsTr("To the car") : qsTr("To the phone")
+            ghost: true
+            enabled: talk.available
+            onPressed: talk.ask("sound_to", {to: talk.current.sound === "handset" ? "car" : "handset"})
+        }
+    }
+    // The tones' pad inside a call stays while driving (v0.1 rule 5)
+    Field {
+        objectName: "phone.tones.field"
+        visible: simple.pad && talk.current !== null && talk.current.state === "active"
+        kind: "number"
+        hint: qsTr("Tones")
+        onChanged: value => talk.ask("tones", {call: talk.current.call, digits: value})
+    }
+
+    // A call that has just ended
+    Heading { visible: talk.ended !== null; text: talk.who(talk.ended) }
+    Text { visible: talk.ended !== null; text: talk.status(talk.ended) }
+
+    // Idle: the last five calls, large, and the number pad
+    Button {
+        objectName: "phone.pad"
+        visible: talk.idle && !simple.pad && talk.state.history === "ready"
+        text: qsTr("Number pad")
+        ghost: true
+        onPressed: simple.pad = true
+    }
+
+    List {
+        objectName: "phone.recent"
+        visible: talk.idle && simple.recent.length > 0
+        items: talk.recentItems(simple.recent)
+        onChosen: key => talk.ask("dial", {number: simple.recent[Number(key)].number})
+    }
+    Empty { visible: talk.idle && simple.recent.length === 0; text: talk.state.history === "refused" ? qsTr("The phone keeps its calls to itself") : qsTr("No recent calls") }
+    // A new number is typed only while parked (v0.1 rule 5)
+    Row {
+        visible: talk.idle && simple.pad
+        label: qsTr("Number")
+        Field {
+            id: number
+            objectName: "phone.number"
+            kind: "number"
+            allowed: simple.model.typing ?? false
+            hint: allowed ? qsTr("Type a number") : qsTr("While parked")
+            onChanged: value => simple.typed = value
+        }
+        Button {
+            objectName: "phone.call"
+            text: qsTr("Call")
+            enabled: talk.available && simple.typed !== ""
+            onPressed: talk.ask("dial", {number: simple.typed})
+        }
     }
 }
