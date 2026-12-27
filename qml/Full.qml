@@ -91,7 +91,7 @@ Content {
                     hint: full.typing ? qsTr("Type a number") : qsTr("While parked")
                     onChanged: value => full.typed = value
                 }
-                Button { objectName: "phone.call"; text: qsTr("Call"); enabled: full.talk.available && full.talk.connected && full.typed !== ""; onPressed: full.talk.ask("dial", {number: full.typed}) }
+                Button { objectName: "phone.call"; text: qsTr("Call"); enabled: full.talk.available && full.talk.connected && full.typed !== ""; onPressed: full.talk.ask("dial", {number: full.typed}); icon: "handset" }
             },
             List {
                 objectName: "phone.phones"
@@ -120,15 +120,15 @@ Content {
         }
         Controls {
             visible: full.talk.ringing !== null
-            Button { objectName: "phone.answer"; text: qsTr("Answer"); enabled: full.talk.available; onPressed: full.talk.ask("answer", {call: full.talk.ringing.call}) }
-            Button { objectName: "phone.decline"; text: qsTr("Decline"); ghost: true; enabled: full.talk.available; onPressed: full.talk.ask("decline", {call: full.talk.ringing.call}) }
+            Button { objectName: "phone.answer"; text: qsTr("Answer"); enabled: full.talk.available; onPressed: full.talk.ask("answer", {call: full.talk.ringing.call}); icon: "handset" }
+            Button { objectName: "phone.decline"; text: qsTr("Decline"); ghost: true; enabled: full.talk.available; onPressed: full.talk.ask("decline", {call: full.talk.ringing.call}); icon: "hang_up" }
         }
         Note { visible: full.talk.ringing !== null; text: qsTr("Press the dial to answer.") }
         Row {
             visible: full.talk.waiting !== null
             label: qsTr("%1 is waiting").arg(full.talk.who(full.talk.waiting))
-            Button { objectName: "phone.waiting.answer"; text: qsTr("Answer"); onPressed: full.talk.ask("answer", {call: full.talk.waiting.call}) }
-            Button { objectName: "phone.waiting.decline"; text: qsTr("Decline"); ghost: true; onPressed: full.talk.ask("decline", {call: full.talk.waiting.call}) }
+            Button { objectName: "phone.waiting.answer"; text: qsTr("Answer"); onPressed: full.talk.ask("answer", {call: full.talk.waiting.call}); icon: "handset" }
+            Button { objectName: "phone.waiting.decline"; text: qsTr("Decline"); ghost: true; onPressed: full.talk.ask("decline", {call: full.talk.waiting.call}); icon: "hang_up" }
         }
 
         // A call
@@ -136,10 +136,11 @@ Content {
         Text { objectName: "phone.status"; visible: full.talk.ringing === null && full.talk.current !== null; text: full.talk.status(full.talk.current) }
         Controls {
             visible: full.talk.ringing === null && full.talk.current !== null
-            Button { objectName: "phone.end"; text: qsTr("End"); enabled: full.talk.available; onPressed: full.talk.ask("hang_up", {call: full.talk.current.call}) }
+            Button { objectName: "phone.end"; text: qsTr("End"); enabled: full.talk.available; onPressed: full.talk.ask("hang_up", {call: full.talk.current.call}); icon: "hang_up" }
             Button {
                 objectName: "phone.mute"
                 text: full.talk.state.muted ? qsTr("Unmute") : qsTr("Mute")
+                icon: full.talk.state.muted ? "microphone_off" : "microphone"
                 ghost: true
                 enabled: full.talk.available && full.talk.current !== null && full.talk.current.state === "active"
                 onPressed: full.talk.ask("mute", {on: !full.talk.state.muted})
@@ -158,6 +159,7 @@ Content {
             Button {
                 objectName: "phone.tones"
                 text: qsTr("Keypad")
+                icon: "keypad"
                 ghost: true
                 enabled: full.talk.current !== null && full.talk.current.state === "active"
                 onPressed: full.tones = !full.tones

@@ -19,6 +19,7 @@ Content {
         objectName: "phone.card.answer"
         visible: talk.ringing !== null
         text: qsTr("Answer")
+        icon: "handset"
         enabled: talk.available
         onPressed: talk.ask("answer", {call: talk.ringing.call})
     }
@@ -27,6 +28,7 @@ Content {
         objectName: "phone.card.end"
         visible: talk.ringing === null && talk.current !== null
         text: qsTr("End")
+        icon: "hang_up"
         ghost: true
         enabled: talk.available
         onPressed: talk.ask("hang_up", {call: talk.current.call})

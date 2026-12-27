@@ -23,19 +23,21 @@ index 6150c75..da321f8 100644
 +    path = "../ivx-phone-plugin",   # where this repository is
 +)
 diff --git a/tests/node-plugin/BUILD.bazel b/tests/node-plugin/BUILD.bazel
-index 11fd051..d689ef0 100644
+index 11fd051..68904fe 100644
 --- a/tests/node-plugin/BUILD.bazel
 +++ b/tests/node-plugin/BUILD.bazel
-@@ -117,3 +117,27 @@ home_test({"agenda": "nina_agenda", "timers": "nina_timers", "narration": "nina_
+@@ -117,3 +117,29 @@ home_test({"agenda": "nina_agenda", "timers": "nina_timers", "narration": "nina_
  })
  
  node_plugin("google", "Google")
 +
++# SCRATCH ONLY: the phone in the general check, now that every plugin gets an empty system bus of the test's own.
++node_plugin("phone", "Phone")
++
 +# SCRATCH ONLY (claudia, M4 step 5; never pushed): the phone's view and its pictures, with the presenter on a private bus with
-+# the stand-ins. Not node_plugin's general check: that would start the presenter with no bus given, and it would reach the
-+# machine's own system bus.
++# the stand-ins.
 +_PHONE = [
-+    ":phone_check",
++    ":phone_pictures_check",
 +    "@pero_theia//platform/supervisor/main:supervisor",
 +    "//audiod:ivx-audiod-fixture",
 +    ":core_host",

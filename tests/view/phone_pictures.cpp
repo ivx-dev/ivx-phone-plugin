@@ -1,4 +1,4 @@
-// For ivx-hmi tests/node-plugin/own/phone.cpp, with tests/view/ivx-hmi.patch (M4 step 5): the phone's view, its pictures at 455, 910 and 1280 and on Home, with the
+// For ivx-hmi tests/node-plugin/own/phone_pictures.cpp, with tests/view/ivx-hmi.patch (M4 step 5): the phone's view, its pictures at 455, 910 and 1280 and on Home, with the
 // presenter on a private bus with the stand-ins of BlueZ, oFono and obexd (ivx-phone-plugin tests/standins). The presenter is
 // given that bus by DBUS_SYSTEM_BUS_ADDRESS, always: it never reaches the machine's own system bus.
 #include "Rig.h"
@@ -116,7 +116,12 @@ int main(int argc, char** argv) {
     QTest::qWait(3200);
     CHECK(core->says("phone", "phone.who", "Ada Example") && core->ask("text phone phone.status").contains(QRegularExpression("^0:0[2-5]$")));
     pictures("call");
-    std::puts("PH-V4 a call: who, the time, End, Mute, Keypad, the sound to the phone");
+    // Whatever is open beside it, a call in progress shows: its Keypad is there to be pressed with the phones' page open.
+    for (const char* room : {"two_thirds", "whole"}) {
+        CHECK(core->ask(QString("show phone full ") + room) == "ok" && core->press("phone", "phone.tab.phones"));
+        CHECK(core->press("phone", "phone.tones") && core->press("phone", "phone.tones") && core->press("phone", "phone.tab.recents"));
+    }
+    std::puts("PH-V4 a call: who, the time, End, Mute, Keypad, the sound to the phone; the call shows whatever page is open");
 
     // Ended from the view
     CHECK(core->ask("show phone full third") == "ok" && core->press("phone", "phone.end"));

@@ -30,11 +30,11 @@ view's node: the presenter's state in words (`list` holds the calls: `active` is
 Contacts and recent calls are asked a page at a time and kept by nobody.
 
 The pictures are taken by ivx-hmi's IVI Core host (`tests/node-plugin`), with the presenter on a private bus with the
-stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone.cpp` in
+stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone_pictures.cpp` in
 `tests/node-plugin/own/`, then `scripts/bazel test //tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
 of six moments (no phone, idle, a ring, a call, ended, contacts), in the test's outputs. Its controls:
-`IVX_HMI=<that tree> tests/view/controls.py`. The phone is not in ivx-hmi's general plugin check: started with no bus given,
-the presenter would reach the machine's own system bus.
+`IVX_HMI=<that tree> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
+every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10).
 
 ## Where the presenter's rules come from
 

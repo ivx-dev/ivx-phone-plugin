@@ -19,6 +19,9 @@ C = [
     ("apps/PhoneView/impl/PhoneView_handlers.cc", '{"name", text(c.name)}, {"since_s", c.since_s}', '{"name", ""}, {"since_s", c.since_s}',
      "the view node drops the name"),
     ("qml/Simple.qml", '        visible: talk.idle && simple.recent.length > 0\n', '        visible: false\n', "the recent calls are not shown"),
+    ("qml/Full.qml", "        // Controls do not wrap: the second row of a call's buttons\n        Controls {\n            visible: full.talk.ringing === null && full.talk.current !== null\n",
+     "        // Controls do not wrap: the second row of a call's buttons\n        Controls {\n            visible: full.talk.ringing === null && full.talk.current !== null && full.tab !== \"phones\"\n",
+     "the phones' page hides the call"),
 ]
 wrong = 0
 for name, old, new, what in C:
