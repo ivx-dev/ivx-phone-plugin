@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.bluez.obex
+Exec=/bin/false
+User=ivx-phone
+SystemdService=ivx-phone-obex.service

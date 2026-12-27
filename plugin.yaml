@@ -14,7 +14,7 @@ view:
   order: 13
   presentations: [{id: full, kind: full}, {id: card, kind: card, compact: true}]
 system:
-  folders: [run]           # tmpfs only (RuntimeDirectory=ivx-phone): a vCard lives there for the moment it is read
+  # no folders: its unit makes its tmpfs folder (RuntimeDirectory=ivx-phone, yocto/), where a vCard lives for the moment it is read
   memory_mb: 64
   services:                # the call's sound: the image's part `phone` (WirePlumber's Bluetooth unit), asked by the node port (audiod/README.md)
     - {name: phone, provided_by: image, audio: {role: Call}}

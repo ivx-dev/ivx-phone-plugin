@@ -1,0 +1,29 @@
+# The phone's contacts and recent calls, read by BlueZ's obexd for the phone's plugin alone: as its user, on the system bus, into its folder in
+# memory. D-Bus starts it at the plugin's first question; it goes with the plugin.
+[Unit]
+Description=IVX: the phone's contacts, for the phone's plugin
+After=ivx-phone.service
+BindsTo=ivx-phone.service
+ConditionPathExists=/run/ivx-phone
+
+[Service]
+Type=dbus
+BusName=org.bluez.obex
+# Of what it would offer to phones (files pushed into the car, its folders to browse, a phone book of its own) nothing. Why `mns` is there:
+# without any service at all obexd does not start, and this is the smallest. It hears of new messages, in a session for messages (MAP) that the
+# car itself began; nothing in the car begins one.
+ExecStart=/usr/libexec/bluetooth/obexd --nodetach --system-bus --root=/run/ivx-phone --plugin=bluetooth,mns
+User=ivx-phone
+Environment=HOME=/run/ivx-phone XDG_CACHE_HOME=/run/ivx-phone
+UMask=0077
+MemoryMax=64M
+MemorySwapMax=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/ivx-phone
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH
+LimitCORE=0

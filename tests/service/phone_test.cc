@@ -294,7 +294,7 @@ struct Audio {
 #else
         const std::string arch = "/view/x86_64";
 #endif
-        for (const std::string& sub : std::vector<std::string>{"", "/plugins", "/plugins/phone", "/plugins/phone/view", "/plugins/phone" + arch, "/services"})
+        for (const std::string& sub : std::vector<std::string>{"", "/state", "/plugins", "/plugins/phone", "/plugins/phone/view", "/plugins/phone" + arch, "/services"})
             mkdir((dir + sub).c_str(), 0700);
         std::ofstream(dir + "/plugins/phone" + arch + "/libPhoneView.so") << "x";   // its view is there, as installed (not loaded here)
         std::ifstream from(manifest_yaml);
@@ -312,7 +312,9 @@ struct Audio {
         posix_spawn_file_actions_adddup2(&fa, o[1], 1);
         posix_spawn_file_actions_addclose(&fa, i[1]);
         posix_spawn_file_actions_addclose(&fa, o[0]);
-        const std::vector<std::string> argv = {audiod_bin, "--socket", dir + "/audio.sock", "--plugins", dir + "/plugins", "--services", dir + "/services", "--node"};
+        // --call-state: where a call's mute outlives the service's restart, as the product's does in /run/ivx
+        const std::vector<std::string> argv = {audiod_bin, "--socket", dir + "/audio.sock", "--plugins", dir + "/plugins", "--services", dir + "/services",
+                                               "--node", "--call-state", dir + "/state"};
         std::vector<char*> a;
         for (const auto& x : argv) a.push_back(const_cast<char*>(x.c_str()));
         a.push_back(nullptr);
@@ -979,42 +981,57 @@ static void sound_to_by_the_audio_service() {
     CHECK(!a.wait_for("route ", after, 300));
 }
 
+// The call's microphone as the audio service last set it, in what the fixture printed from `from` on: "on" (muted), "off"
+// (heard), or "" when it said nothing
+static std::string last_callmute(const Audio& a, size_t from) {
+    const size_t at = a.seen.rfind("callmute ");
+    if (at == std::string::npos || at < from) return "";
+    return a.seen.substr(at + 9, a.seen.find('\n', at) - at - 9);
+}
+
 // Step 6: Mute is the audio service's, on the car's side (oFono's hands-free driver has none: the stand-in answers
-// CallVolume.Muted with NotImplemented, as it does); `muted` is the service's word; no call: refused, nothing asked
+// CallVolume.Muted with NotImplemented, as it does); `muted` is the service's word. A call's microphone is born muted
+// there: heard only while the Call turn is granted and not muted. No call: refused, nothing asked.
 static void mute_on_the_car_side() {
     Rig r;
     Audio a(r.dir);
     r.up();
     const uint32_t s = r.phone_connected();
+    CHECK(a.wait_for("callmute on\n", 0, 3000));   // born muted
     PhoneMute m{};
     m.on = true;
-    const size_t start = a.seen.size();
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
     const uint32_t id = answered_call(r, s);
     a.tell("play wireplumber@bluetooth.service");
     CHECK(a.heard("1.0000"));
-    CHECK(!a.wait_for("callmute on", start, 200));
+    CHECK(a.wait_for("callmute off\n", 0, 3000));  // the turn granted: the call's microphone is heard
+    CHECK(!r.now().muted);
+    size_t from = a.seen.size();
     const auto muted = r.ask<PhoneAnswer>(m);
     CHECK(muted.reason == PLUGIN_OK && muted.state.muted);
-    CHECK(a.wait_for("callmute on\n", start, 3000));
+    CHECK(a.wait_for("callmute on\n", from, 3000));
     CHECK(r.now().muted);
     m.on = false;
-    const size_t from = a.seen.size();
+    from = a.seen.size();
     const auto off = r.ask<PhoneAnswer>(m);
     CHECK(off.reason == PLUGIN_OK && !off.state.muted);
     CHECK(a.wait_for("callmute off\n", from, 3000));
     m.on = true;
-    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK && r.now().muted);
     CHECK(r.called("SetProperty", "Muted") == 0);   // never asked of oFono
-    // The call ends: the mute ends with its turn, and is no longer shown
-    const size_t end = a.seen.size();
+    // The call ends: the turn given back, the microphone muted again by the service, and no longer shown muted
+    m.on = false;
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    from = a.seen.size();
     CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
-    CHECK(r.until([](const PhoneState& st) { return !st.muted; }));
-    CHECK(a.wait_for("callmute off\n", end, 3000));
+    CHECK(r.until([&](const PhoneState& st) { return !st.muted && !r.call(st, PHONE_ACTIVE); }));
+    CHECK(a.wait_for("callmute on\n", from, 3000));
+    m.on = true;
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
 }
 
-// Step 6: the audio service restarted during a muted call: the turn taken again, and the driver's mute said again at once
+// Step 6: the audio service restarted during a muted call: it keeps the mute until the holder speaks, and the presenter
+// says the driver's mute again as soon as the turn is taken again; the microphone is never heard on the way
 static void mute_said_again_after_a_restart() {
     Rig r;
     Audio a(r.dir);
@@ -1025,11 +1042,25 @@ static void mute_said_again_after_a_restart() {
     PhoneMute m{};
     m.on = true;
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(a.wait_for("callmute on\n", 0, 3000));
     a.end();
-    CHECK(r.until([](const PhoneState& st) { return !st.muted; }));   // no service: its word is gone
-    a.start();                    // a new service, which prints "callmute off" at its start
-    CHECK(a.wait_for("callmute on\n", 0, 8000));
+    a.start();                    // a new service: the mute kept from its state
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000", 8000));                          // the turn taken again
     CHECK(r.until([](const PhoneState& st) { return st.muted; }, 3000));
+    sleep_ms(1500);
+    CHECK(a.seen.find("callmute off") == std::string::npos);   // never heard since the restart
+    CHECK(last_callmute(a, 0) == "on");
+    // Unmuted, then restarted: heard again once the turn is taken again
+    m.on = false;
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(a.wait_for("callmute off\n", 0, 3000));
+    a.end();
+    a.start();
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000", 8000));
+    CHECK(a.wait_for("callmute off\n", 0, 5000));
+    CHECK(!r.now().muted);
 }
 
 // Step 6: the audio service restarted during a call: it knows no lease of ours, and the call takes its turn again

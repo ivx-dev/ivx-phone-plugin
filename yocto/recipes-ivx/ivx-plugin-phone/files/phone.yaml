@@ -1,0 +1,6 @@
+# Whose sound a phone's call is, for ivx-audiod (/etc/ivx/services.d). The unit is the one that MAKES the sound: PipeWire's Bluetooth nodes are
+# in WirePlumber's process for Bluetooth, not in the phone's plugin, and a part binds the streams of its unit alone. With ivx-phone.service here
+# the call would be connected and stay muted. Nothing else plays from that unit (62-ivx-call.conf: hands-free alone).
+name: phone
+unit: wireplumber@bluetooth.service
+audio: {role: Call}

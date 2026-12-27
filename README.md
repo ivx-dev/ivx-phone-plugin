@@ -99,9 +99,15 @@ Each case has a control in `tests/service/controls.py` (`turn.<case>`: call_turn
 Apache-2.0. Parts of `apps/PhonePlugin/impl` are ported from TrailCurrentGodwit under the MIT licence: see NOTICE and the
 heads of those files.
 
-## Scratch only, open
+## Build
 
-- `@sdbus` points at a local systemd build's libsystemd (`MODULE.bazel`, `third_party/sdbus.bzl`): the repository needs
-  a pinned libsystemd instead.
-- `ivx_hmi` is pinned at ivx-nav-plugin's pin: ivx-hmi's main has a non-dev `bazel_dep(name = "google")` that other
-  repositories can't resolve.
+- Bazel: `bazel test //tests/...`. `@sdbus` is noble's systemd 255.4-1ubuntu8.19, the headers of libsystemd-dev and the
+  library of libsystemd0, each package pinned by its SHA-256 from apt's signed index (`third_party/sdbus.bzl`), at the
+  snapshot ivx-hmi takes its noble packages from. The phone's module sets ivx-hmi's Python 3.10 as its default: audiod's
+  messages (`@ivx_hmi//audiod/node`) are generated at build time with ivx-hmi's pip wheels, made for it.
+- An image: `CMakeLists.txt` on ivx-hmi's `plugins/plugin.cmake`, with the SDK's libsystemd by pkg-config. The process
+  is started by its own unit (`UNITS`), not by Theia's supervisor.
+- `yocto/recipes-ivx/ivx-plugin-phone/`: the phone's system part (its units, its D-Bus policy and service, the platform's
+  audio part), by ivx-image; the recipe beside `files/` is ivx-image's.
+- `tests/view/ivx-hmi.patch`: the harness for the view's pictures and ivx-hmi's general check, applied to an ivx-hmi
+  checkout beside this one; never pushed there.

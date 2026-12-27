@@ -1,0 +1,34 @@
+# The phone (IVX-IMP M4): a process with a user of its own, for D-Bus tells who may speak to BlueZ, oFono and obexd by the user, and Theia's
+# supervisor runs all of its children as one. What it holds of a person is in memory, in its folder, and goes with it.
+[Unit]
+Description=IVX plugin: the phone
+Wants=dbus.service
+After=dbus.service systemd-modules-load.service
+# The plugin is another package: without it this stays down, and is not started again every two seconds.
+ConditionPathExists=/usr/libexec/ivx/phone/phone
+
+[Service]
+ExecStart=/usr/libexec/ivx/phone/phone
+Environment=THEIA_CONFIG=/usr/libexec/ivx/phone/phone.json
+User=ivx-phone
+# To Android Auto's socket for a phone's connection, /run/ivx-plugins/android-auto/bt-handoff. The group is the base's, there without that
+# plugin too: a unit that names a group which does not exist does not start.
+SupplementaryGroups=ivx-android-auto
+RuntimeDirectory=ivx-phone
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=2
+MemoryMax=64M
+MemorySwapMax=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_TIPC
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
