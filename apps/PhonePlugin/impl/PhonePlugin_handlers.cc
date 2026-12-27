@@ -93,6 +93,9 @@ void PhonePlugin::init(PhonePluginState& s) {
     c.vcards = dir;
     s.phone = std::make_unique<phone::Phone>(c, [this] { ::theia::runtime::post_info(*this, "state"); });
     s.phone->start();
+    // Parked is State Management's word; Unknown and no answer are not parked, and pairing stays closed. Told too when it
+    // starts or stops answering: the stand-in's word goes then.
+    s.watch = std::make_unique<ivx::CarWatch>([p = s.phone.get()](ivx::CarState now, bool heard) { p->car(heard && now == ivx::CarState::Parked, 0); });
     pg_watch<PhoneState>([this] { ::theia::runtime::post_info(*this, "listeners"); });
     s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, ivx::plugin::Identity{tipc_instance(), "phone", s.start, "0.1.0", ""});
 }
@@ -198,7 +201,9 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneForgetAsk& m, PhonePluginState& 
     return answered(s.phone->forget(m.device), s);
 }
 
+// The stand-in's word on the car, for a rig without State Management: refused while State Management answers.
 PhoneAnswer PhonePlugin::handle_call(const PhoneCar& m, PhonePluginState& s) {
+    if (s.watch && s.watch->heard()) return answered(phone::Result{phone::Said::Refused, "the car's state is State Management's"}, s);
     return answered(s.phone->car(m.parked, m.lasts_ms), s);
 }
 

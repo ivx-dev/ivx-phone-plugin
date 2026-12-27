@@ -46,6 +46,7 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | Contacts in memory only: obexd writes into `RUNTIME_DIRECTORY` (tmpfs, checked with `statfs`), each file unlinked as soon as it is read, given to the view a page at a time (at most 10); where the directory is not in memory nothing is read | spec §5, revisor |
 | Forget drops the bond and what memory held of the phone | spec §5 |
 | Pairing opens only while parked, closes when the car leaves parked; DisplayYesNo, the phone's digits shown, Yes from the person | spec §6, revisor |
+| Parked is Theia's State Management's word, asked twice a second through ivx-hmi `vehicle/state` as IVI Core asks it: one judge of parked in the car. Unknown or no answer is not parked. `Car` is the stand-in's, for a rig without it, refused while it answers | revisor, 27 December |
 | SoundTo asks ivx-audiod for the CALL role's route; the presenter never calls `HandsfreeAudioCard.Connect` (oFono answers `NotAllowed` to anyone but WirePlumber, its audio agent) | revisor's ruling (a) |
 | An earlier link's session is refused | spec CON-02 |
 
@@ -58,6 +59,8 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | `ring_then_answer` | a ring, its caller named from the book, answered | |
 | `decline_is_not_hang_up` | a ring is declined with its own Hangup, never HangupAll; HangUp refuses a ring | |
 | `dial_once` | DIALLING at once; a second Dial refused and never sent | |
+| `dial_refused` | the phone refuses the Dial at once: REFUSED, the call ENDED REFUSED, GetCalls never asked; HangUp works once oFono's call object exists | |
+| `bus_does_not_answer` | a bus that delivers nothing: the presenter still answers the node at once (no synchronous call on its serving thread) | |
 | `dial_unconfirmed` | the phone never answers the Dial: settled by GetCalls as UNCONFIRMED (30 s) | |
 | `dial_answer_lost` | the answer to Dial lost, the phone's call taken as ours: one call | |
 | `modem_gone_during_a_call` | the modem goes without CallRemoved: the call ends, reason LINK | the modem gone during a call |
@@ -70,6 +73,7 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | `pairing_only_parked` | refused while driving; parked: open, digits shown, Yes pairs, Trusted | |
 | `pairing_cancelled` | the phone cancels: FAILED; a Yes after that changes nothing | a pairing cancelled |
 | `pairing_closes_when_driving` | leaving parked makes the adapter invisible again | |
+| `parked_from_state_management` | with Theia's State Management told as the observer tells it: pairing only when it says parked, closed when it says driving; Car refused while it answers, taken again once it is gone, parked forgotten | |
 | `sound_never_connects_a_card` | SoundTo and a call never connect a card from the presenter | |
 | `old_session_refused` | an earlier link's session refused | |
 

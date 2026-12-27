@@ -27,6 +27,7 @@ cc_library(
     deps = [
         "@sdbus",
         "@ivx_hmi//plugins/common:plugin",
+        "@ivx_hmi//vehicle/state:car_watch",
         "@pero_theia//platform/runtime:runtime",
     ],
 )

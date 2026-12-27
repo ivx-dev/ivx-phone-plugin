@@ -8,9 +8,12 @@ cc_test(
     srcs = ["phone_test.cc"],
     args = ["$(rootpath //apps/PhonePlugin/main:phone)", "$(rootpath //tests/standins:standins/standin.py)"],
     copts = ["-Wall", "-Wextra", "-Wno-unused-parameter"],
-    data = ["//apps/PhonePlugin/main:phone", "//tests/standins:standins", "//tests/standins:standins/standin.py"],
+    data = ["//apps/PhonePlugin/main:phone", "//tests/standins:standins", "//tests/standins:standins/standin.py",
+            "@pero_theia//services/sm/main:sm"],
+    # Theia's State Management, which the case tells the car's state as the vehicle observer does: parked_from_state_management
+    env = {"PHONE_SM": "$(rootpath @pero_theia//services/sm/main:sm)"},
     env_inherit = ["PHONE_CASE"],
     # TIPC's names are the namespace's: nothing outside is met.
     tags = ["block-network", "resources:tipc:1"],
-    deps = ["//apps/PhonePlugin/lib:phone_lib", "@sdbus"],
+    deps = ["//apps/PhonePlugin/lib:phone_lib", "@pero_theia//platform/proto:platform_protos", "@sdbus"],
 )

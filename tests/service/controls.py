@@ -18,6 +18,15 @@ BAZEL = os.environ.get("BAZEL") or str(TOP / "scripts/bazel")
 
 # (case, file, the text as it is, the text broken, what is broken)
 CONTROLS = [
+    ("parked_from_state_management", "PhonePlugin_handlers.cc",
+     "    if (s.watch && s.watch->heard()) return answered(phone::Result{phone::Said::Refused, \"the car's state is State Management's\"}, s);\n", "",
+     "the stand-in's Car is taken while State Management answers"),
+    ("parked_from_state_management", "PhonePlugin_handlers.cc",
+     "p->car(heard && now == ivx::CarState::Parked, 0)", "p->car(heard && now != ivx::CarState::Driving, 0)",
+     "a car that nobody says is driving counts as parked"),
+    ("parked_from_state_management", "PhonePlugin_handlers.cc",
+     "    s.watch = std::make_unique<ivx::CarWatch>(", "    if (false) s.watch = std::make_unique<ivx::CarWatch>(",
+     "State Management is not asked"),
     ("bus_does_not_answer", "Bus.cc", "sd_bus_match_signal_async(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),\n                                  signalled, installed, held)",
      "(void)installed, sd_bus_match_signal(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),\n                                  signalled, held)",
      "the signal matches are waited for on the thread that serves the node"),
@@ -78,7 +87,7 @@ CONTROLS = [
 
 
 def run_case(case):
-    return subprocess.run([BAZEL, "test", "--repository_disable_download", "//tests/service:phone_test",
+    return subprocess.run([BAZEL, "test", "--repository_disable_download", *os.environ.get("PHONE_BAZEL_FLAGS", "").split(), "//tests/service:phone_test",
                            f"--test_env=PHONE_CASE={case}", "--test_output=errors", "--noshow_progress"],
                           cwd=TOP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 

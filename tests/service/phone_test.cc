@@ -12,6 +12,7 @@
 #include "TipcMux.hh"
 #include "lib/PhonePlugin.hh"
 #include "lib/ivx_plugin_codecs.hh"
+#include "system/services/sm/sm.pb.h"
 
 #include <systemd/sd-bus.h>
 
@@ -24,6 +25,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +42,9 @@ extern char** environ;
 namespace rt = ::theia::runtime;
 using namespace system_phone;
 using namespace system_ivx_plugin;
+THEIA_DECLARE_REMOTE_CODEC(system_services_sm_SystemBoot)
+THEIA_DECLARE_REMOTE_CODEC(system_services_sm_StartupComplete)
+THEIA_DECLARE_REMOTE_CODEC(system_services_sm_VehicleObserved)
 
 static std::string presenter_bin, standin_py;
 static std::vector<pid_t> children;
@@ -618,6 +623,60 @@ static void pairing_cancelled() {
     CHECK(r.now().devices_count == 0);
 }
 
+// Parked is State Management's word (ivx-hmi vehicle/state, the one judge): with Theia's State Management, told the car's
+// state as the vehicle observer tells it, pairing opens only when it says parked and closes when it says driving; the
+// stand-in's Car is refused while it answers, and taken again once it is gone, with parked forgotten (the safe side).
+struct SmTest { static constexpr const char* kNodeName = "phone_test"; };
+static void parked_from_state_management() {
+    const char* sm_bin = std::getenv("PHONE_SM");
+    CHECK(sm_bin);
+    Rig r;
+    r.up();
+    CHECK(r.until([](const PhoneState& st) { return st.adapter; }));
+    PhoneCar car{};
+    car.parked = true;
+    PhonePairingOpen o{};
+    o.seconds = 60;
+    struct Kill { pid_t pid = 0; ~Kill() { if (pid > 0) { kill(pid, SIGKILL); waitpid(pid, nullptr, 0); } } } sm;
+    sm.pid = spawn({sm_bin}, {});
+    // Once it answers, the stand-in's word is refused
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < end && r.ask<PhoneAnswer>(car).reason == PLUGIN_OK) sleep_ms(200);
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_REFUSED && !r.now().parked);
+    SmTest test;
+    const rt::TipcAddr gate{0x8001001Du, 0u};
+    rt::cast(test, system_services_sm_SystemBoot{}, gate);
+    rt::cast(test, system_services_sm_StartupComplete{}, gate);
+    // The observer's part: the car's state twice a second, as vehicle/standin.cc tells it
+    std::atomic<int> observed{system_services_sm_VehicleState_VehicleState_VEHICLE_DRIVING};
+    std::atomic<bool> stop{false};
+    std::thread observer([&] {
+        while (!stop) {
+            system_services_sm_VehicleObserved m{};
+            m.state = system_services_sm_VehicleState(observed.load());
+            rt::cast(test, m, gate);
+            sleep_ms(500);
+        }
+    });
+    struct Join { std::atomic<bool>& stop; std::thread& t; ~Join() { stop = true; t.join(); } } join{stop, observer};
+    sleep_ms(2000);
+    CHECK(!r.now().parked && r.ask<PhoneAnswer>(o).reason == PLUGIN_REFUSED);
+    observed = system_services_sm_VehicleState_VehicleState_VEHICLE_PARKED;
+    CHECK(r.until([](const PhoneState& st) { return st.parked; }, 5000));
+    CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& st) { return st.pairing == PHONE_PAIRING_OPEN; }));
+    observed = system_services_sm_VehicleState_VehicleState_VEHICLE_DRIVING;
+    CHECK(r.until([](const PhoneState& st) { return !st.parked && st.pairing == PHONE_PAIRING_CLOSED; }, 5000));
+    observed = system_services_sm_VehicleState_VehicleState_VEHICLE_PARKED;
+    CHECK(r.until([](const PhoneState& st) { return st.parked; }, 5000));
+    // It is gone: not parked, and the stand-in's word is taken again
+    kill(sm.pid, SIGKILL);
+    waitpid(sm.pid, nullptr, 0);
+    sm.pid = 0;
+    CHECK(r.until([](const PhoneState& st) { return !st.parked; }, 5000));
+    CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK && r.now().parked);
+}
+
 // Leaving parked closes pairing: the adapter is made invisible again.
 static void pairing_closes_when_driving() {
     Rig r;
@@ -701,6 +760,7 @@ int main(int argc, char** argv) {
         {"page_refused", page_refused},
         {"forget_drops_memory", forget_drops_memory},
         {"pairing_only_parked", pairing_only_parked},
+        {"parked_from_state_management", parked_from_state_management},
         {"pairing_cancelled", pairing_cancelled},
         {"pairing_closes_when_driving", pairing_closes_when_driving},
         {"sound_never_connects_a_card", sound_never_connects_a_card},
