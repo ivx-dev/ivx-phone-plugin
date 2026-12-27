@@ -3,5 +3,6 @@ load("@ivx_hmi//bazel:qml.bzl", "qml_resources")
 qml_resources(
     name = "resources",
     srcs = ["qmldir"] + glob(["*.qml"]),
+    plugin = "//:plugin.yaml",
     prefix = "/qt/qml/Phone/View",
 )

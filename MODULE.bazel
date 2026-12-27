@@ -13,7 +13,7 @@ bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "ivx_hmi", version = "0.0.0")
 git_override(
     module_name = "ivx_hmi",
-    commit = "a877a3182a9f53c2b2a75166a4911fd7a52ffe26",   # audiod: the Call role, its route and its mute (kept over a restart, a call born muted); the phone's part is WirePlumber's Bluetooth unit (step 6)
+    commit = "e58a10403850be3811522433478a07a8151cf7fa",   # audiod: the Call role, its route and its mute (kept over a restart, a call born muted); the phone's part is WirePlumber's Bluetooth unit (step 6)
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
 )
 

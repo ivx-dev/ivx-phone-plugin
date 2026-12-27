@@ -294,9 +294,14 @@ struct Audio {
 #else
         const std::string arch = "/view/x86_64";
 #endif
-        for (const std::string& sub : std::vector<std::string>{"", "/state", "/plugins", "/plugins/phone", "/plugins/phone/view", "/plugins/phone" + arch, "/services"})
+        std::string version;    // of plugin.yaml: its folder has the view
+        std::ifstream lines(manifest_yaml);
+        for (std::string line; std::getline(lines, line);)
+            if (line.rfind("version: ", 0) == 0) version = line.substr(9, line.find_first_of(" #", 9) - 9);
+        const std::string view = "/plugins/phone" + arch + "/" + version;
+        for (const std::string& sub : std::vector<std::string>{"", "/state", "/plugins", "/plugins/phone", "/plugins/phone/view", "/plugins/phone" + arch, view, "/services"})
             mkdir((dir + sub).c_str(), 0700);
-        std::ofstream(dir + "/plugins/phone" + arch + "/libPhoneView.so") << "x";   // its view is there, as installed (not loaded here)
+        std::ofstream(dir + view + "/libPhoneView.so") << "x";   // its view is there, as installed (not loaded here)
         std::ifstream from(manifest_yaml);
         std::ofstream(dir + "/plugins/phone/plugin.yaml") << from.rdbuf();
         std::ofstream(dir + "/services/phone.yaml") << "name: phone\nunit: wireplumber@bluetooth.service\naudio: {role: Call}\n";   // audiod/README.md: the unit that makes the call's sound

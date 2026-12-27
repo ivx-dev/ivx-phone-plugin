@@ -219,7 +219,7 @@ void PhonePlugin::init(PhonePluginState& s) {
     // starts or stops answering: the stand-in's word goes then.
     s.watch = std::make_unique<ivx::CarWatch>([p = s.phone.get()](ivx::CarState now, bool heard) { p->car(heard && now == ivx::CarState::Parked, 0); });
     pg_watch<PhoneState>([this] { ::theia::runtime::post_info(*this, "listeners"); });
-    s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, ivx::plugin::Identity{tipc_instance(), "phone", s.start, "0.1.0", ""});
+    s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, ivx::plugin::Identity{tipc_instance(), "phone", s.start, "0.2.0", ""});
     s.audio = std::make_unique<AudioPort>(*this, s.start);
     s.turn = std::make_unique<CallTurn>(*s.audio);
 }
