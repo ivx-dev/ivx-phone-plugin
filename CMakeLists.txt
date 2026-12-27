@@ -26,3 +26,11 @@ ivx_plugin(phone PACKAGE phone NODE Phone QML Phone.View IMPORTS ivx_plugin USES
 # sd-bus, the presenter's D-Bus: the SDK's libsystemd. plugin.cmake takes no further library, so it is linked here.
 pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 target_link_libraries(phone PRIVATE PkgConfig::SYSTEMD)
+
+# Whether the car is parked, of Theia's State Management: ivx-hmi's vehicle/state, which has no CMake file of its own (IVI Core compiles it too).
+set(sm system/services/sm/sm)
+theia_nanopb(${IVX_HMI}/vehicle/proto ${sm} ${CMAKE_CURRENT_BINARY_DIR})
+add_library(car_watch STATIC ${IVX_HMI}/vehicle/state/CarWatch.cc ${sm}.pb.c)
+target_include_directories(car_watch PUBLIC ${IVX_HMI}/vehicle/state ${IVX_HMI}/ivi-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(car_watch PUBLIC theia::runtime)
+target_link_libraries(phone PRIVATE car_watch)
