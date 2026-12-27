@@ -18,6 +18,9 @@ BAZEL = os.environ.get("BAZEL") or str(TOP / "scripts/bazel")
 
 # (case, file, the text as it is, the text broken, what is broken)
 CONTROLS = [
+    ("bus_does_not_answer", "Bus.cc", "sd_bus_match_signal_async(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),\n                                  signalled, installed, held)",
+     "(void)installed, sd_bus_match_signal(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),\n                                  signalled, held)",
+     "the signal matches are waited for on the thread that serves the node"),
     ("bus_not_up_yet", "Bus.cc",
      "if (!connect_once()) retry = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);",
      "if (!connect_once()) retry = std::chrono::steady_clock::now() + std::chrono::hours(1);",

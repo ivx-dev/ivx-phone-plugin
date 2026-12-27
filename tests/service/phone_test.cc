@@ -130,13 +130,15 @@ struct Rig {
         if (standin_out >= 0) close(standin_out);
     }
 
-    void start_bus() {
+    // `deaf`: a system bus that delivers nothing to its clients, not even the bus driver's own replies.
+    void start_bus(bool deaf = false) {
         const std::string conf = dir + "/bus.conf";
         std::ofstream(conf) << "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" "
-                               "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig><type>session</type>"
+                               "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig><type>" << (system ? "system" : "session") << "</type>"
                             << "<listen>" << address << "</listen><auth>EXTERNAL</auth><policy context=\"default\">"
-                               "<allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>"
-                               "</policy></busconfig>\n";
+                            << (deaf ? "<allow send_destination=\"*\"/><allow own=\"*\"/>"
+                                       : "<allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>")
+                            << "</policy></busconfig>\n";
         bus = spawn({"/usr/bin/dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + conf}, {});
         for (int i = 0; i < 100 && !exists(socket); ++i) sleep_ms(50);
         CHECK(exists(socket));
@@ -173,6 +175,13 @@ struct Rig {
 
     void start_presenter(const std::string& vcard_dir = "") {
         presenter = spawn({presenter_bin}, {"THEIA_CONFIG=" + config, "RUNTIME_DIRECTORY=" + (vcard_dir.empty() ? vcards : vcard_dir)});
+    }
+    // As the image and ivx-hmi's general check start it: the bus "system", found by DBUS_SYSTEM_BUS_ADDRESS (here ours), and
+    // no RUNTIME_DIRECTORY of the test's.
+    void start_presenter_as_installed() {
+        const std::string installed = dir + "/installed.json";
+        std::ofstream(installed) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"system\"}}}\n";
+        presenter = spawn({presenter_bin}, {"THEIA_CONFIG=" + installed, "DBUS_SYSTEM_BUS_ADDRESS=" + address});
     }
 
     void up(const std::string& vcard_dir = "") {
@@ -272,6 +281,24 @@ static void bus_not_up_yet() {
     r.start_bus();
     r.start_standins();
     r.phone_connected();
+}
+
+// A bus that answers nothing, not even its driver's replies: the presenter still answers the node at once, all along (a
+// synchronous call to the bus on the thread that serves the node held it 5 s and more).
+static void bus_does_not_answer() {
+    Rig r;
+    r.start_bus(true);
+    r.start_presenter_as_installed();
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    long worst = 0;
+    while (std::chrono::steady_clock::now() < end) {
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(r.now().calls == PHONE_FUNCTION_UNSET);
+        worst = std::max(worst, long(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+        sleep_ms(200);
+    }
+    std::fprintf(stderr, "the slowest answer: %ld ms\n", worst);
+    CHECK(worst < 500);
 }
 
 // A daemon that comes late: the presenter is on the bus first, BlueZ and oFono own their names a second later.
@@ -663,6 +690,7 @@ int main(int argc, char** argv) {
         {"decline_is_not_hang_up", decline_is_not_hang_up},
         {"dial_once", dial_once},
         {"dial_refused", dial_refused},
+        {"bus_does_not_answer", bus_does_not_answer},
         {"dial_unconfirmed", dial_unconfirmed},
         {"dial_answer_lost", dial_answer_lost},
         {"modem_gone_during_a_call", modem_gone_during_a_call},

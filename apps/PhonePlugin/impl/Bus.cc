@@ -272,8 +272,16 @@ void Bus::on_signal(const std::string& sender, const std::string& iface, const s
     if (!bus_) return;
     auto* held = new std::function<void(sd_bus_message*)>(std::move(f));
     sd_bus_slot* s = nullptr;
-    if (sd_bus_match_signal(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),
-                            signalled, held) < 0) {
+    // Asynchronous: the bus driver's answer to AddMatch is not waited for on this thread, which serves the node's asks. A
+    // synchronous match held the thread for seconds on a bus that answers late (ivx-hmi's empty system bus): every ask
+    // behind it timed out. A match the driver refuses is said once, on stderr.
+    const auto installed = [](sd_bus_message* m, void*, sd_bus_error*) -> int {
+        if (sd_bus_message_is_method_error(m, nullptr))
+            std::fprintf(stderr, "phone: a signal match was refused: %s\n", sd_bus_message_get_error(m)->name);
+        return 0;
+    };
+    if (sd_bus_match_signal_async(bus_, &s, sender.empty() ? nullptr : sender.c_str(), nullptr, iface.c_str(), member.c_str(),
+                                  signalled, installed, held) < 0) {
         delete held;
         return;
     }
