@@ -18,6 +18,18 @@ BAZEL = os.environ.get("BAZEL") or str(TOP / "scripts/bazel")
 
 # (case, file, the text as it is, the text broken, what is broken)
 CONTROLS = [
+    ("android_auto_profile", "Phone.cc", "        if (!d || d->path != path) {", "        if (!d) {",
+     "any paired phone's connection is handed over"),
+    ("android_auto_profile", "Phone.cc", "return !cfg.aa_handoff.empty() && stat(cfg.aa_handoff.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);",
+     "return !cfg.aa_handoff.empty();", "the profile is registered without the Android Auto plugin"),
+    ("android_auto_profile", "Phone.cc", "        } else if (!want && profile_registered) {", "        } else if (false && profile_registered) {",
+     "the profile is never unregistered"),
+    ("android_auto_profile", "Phone.cc", '"RequireAuthentication", "b", 1);', '"RequireAuthentication", "b", 0);',
+     "a phone that is not bonded may connect"),
+    ("android_auto_profile", "Phone.cc", "            iovec iov{const_cast<char*>(path.data()), path.size()};",
+     "            iovec iov{const_cast<char*>(\"/\"), 1};", "the hand-over names no phone"),
+    ("android_auto_profile", "Phone.cc", "        profile_timer = bus->after(1000, [this] { profile_tick(); });", "",
+     "the Android Auto plugin's coming is never seen"),
     ("parked_from_state_management", "PhonePlugin_handlers.cc",
      "    if (s.watch && s.watch->heard()) return answered(phone::Result{phone::Said::Refused, \"the car's state is State Management's\"}, s);\n", "",
      "the stand-in's Car is taken while State Management answers"),

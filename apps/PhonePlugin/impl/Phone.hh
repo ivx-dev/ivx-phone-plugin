@@ -100,6 +100,7 @@ struct Config {
     uint32_t contacts_again_s = 600;
     std::string vcards;             // the directory obexd writes into: in memory (RuntimeDirectory), or none is read
     int dial_wait_ms = 30000;       // Godwit's 30 s for Dial's answer; then the phone is asked
+    std::string aa_handoff;         // the Android Auto plugin's hand-over socket (IVX_AA_BT_HANDOFF); none: no profile
 };
 
 class Phone {
@@ -127,6 +128,7 @@ public:
 
     // The pairing agent's methods (org.bluez.Agent1), called by sd-bus on the bus thread.
     int agent(sd_bus_message* m, const char* member);
+    int profile(sd_bus_message* m, const char* member);   // Android Auto's Profile1
 
 private:
     struct Impl;

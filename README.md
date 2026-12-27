@@ -47,6 +47,7 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | Forget drops the bond and what memory held of the phone | spec §5 |
 | Pairing opens only while parked, closes when the car leaves parked; DisplayYesNo, the phone's digits shown, Yes from the person | spec §6, revisor |
 | Parked is Theia's State Management's word, asked twice a second through ivx-hmi `vehicle/state` as IVI Core asks it: one judge of parked in the car. Unknown or no answer is not parked. `Car` is the stand-in's, for a rig without it, refused while it answers | revisor, 27 December |
+| Android Auto's RFCOMM profile (4de17a00-…) registered with BlueZ only while a paired phone is selected and the Android Auto plugin listens on its hand-over socket (`aa_handoff`, its IVX_AA_BT_HANDOFF), unregistered when either goes; bonded phones only; a connection handed over only from the selected phone, as one SOCK_SEQPACKET message: the socket by SCM_RIGHTS, the phone's object path as text (its engine patch 0006) | spec step 4, WP01, revisor |
 | SoundTo asks ivx-audiod for the CALL role's route; the presenter never calls `HandsfreeAudioCard.Connect` (oFono answers `NotAllowed` to anyone but WirePlumber, its audio agent) | revisor's ruling (a) |
 | An earlier link's session is refused | spec CON-02 |
 
@@ -74,6 +75,7 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | `pairing_cancelled` | the phone cancels: FAILED; a Yes after that changes nothing | a pairing cancelled |
 | `pairing_closes_when_driving` | leaving parked makes the adapter invisible again | |
 | `parked_from_state_management` | with Theia's State Management told as the observer tells it: pairing only when it says parked, closed when it says driving; Car refused while it answers, taken again once it is gone, parked forgotten | |
+| `android_auto_profile` | no Android Auto plugin: no profile; it listens: registered, bonded only; another paired phone's connection refused; the selected phone's handed over (its path, a socket that reaches the phone); the plugin gone: unregistered, back: registered; the phone forgotten: unregistered | |
 | `sound_never_connects_a_card` | SoundTo and a call never connect a card from the presenter | |
 | `old_session_refused` | an earlier link's session refused | |
 

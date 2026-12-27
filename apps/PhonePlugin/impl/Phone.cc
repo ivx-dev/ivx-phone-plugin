@@ -20,7 +20,10 @@
 #include "impl/Phone.hh"
 
 #include <dirent.h>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
@@ -39,6 +42,11 @@ constexpr const char* kBluez = "org.bluez";
 constexpr const char* kOfono = "org.ofono";
 constexpr const char* kObex = "org.bluez.obex";
 constexpr const char* kAgentPath = "/org/ivx/phone/agent";
+// Android Auto's RFCOMM profile (IVX-IMP-003 step 4, WP01): the phone plugin, the one owner of Bluetooth, registers it and
+// hands each connection to the Android Auto plugin (its engine patch 0006, IVX_AA_BT_HANDOFF).
+constexpr const char* kProfilePath = "/org/ivx/phone/android_auto";
+constexpr const char* kAaUuid = "4de17a00-52cb-11e6-bdf4-0800200c9a66";
+constexpr uint16_t kAaChannel = 12;   // the engine's own, before patch 0006
 constexpr const char* kHfpAg = "0000111f-0000-1000-8000-00805f9b34fb";   // the phone's hands-free audio gateway
 constexpr const char* kPbapPse = "0000112f-0000-1000-8000-00805f9b34fb"; // the phone's phonebook server
 constexpr int kAsk = 5000;              // how long the node's thread waits for an answer from the bus thread
@@ -146,7 +154,111 @@ struct Phone::Impl {
     bool in_memory = false;
 
     // -------------------------------------------------------------------------------------------------------------
-    void tell() { if (changed) changed(); }
+    void tell() {
+        profile_check();
+        if (changed) changed();
+    }
+
+    // ---- Android Auto's profile ---------------------------------------------------------------------------------
+    // Registered only while a paired phone is selected and the Android Auto plugin is there (its hand-over socket
+    // listens); unregistered as soon as either is not. A connection is handed over only from the selected phone.
+    bool profile_registered = false, profile_asked = false;
+    uint64_t profile_timer = 0;
+    // The selected phone: the one whose modem is in use, or else the one chosen; paired, or none
+    const Device* chosen() {
+        const auto it = modems.find(modem);
+        const std::string address = it == modems.end() || !it->second.count("Serial") ? "" : it->second.at("Serial").s();
+        const Device* d = device_by_address(address);
+        if (!d && !selected.empty()) d = device_by_id(selected);
+        return d && d->paired ? d : nullptr;
+    }
+    bool aa_there() const {
+        struct stat st{};
+        return !cfg.aa_handoff.empty() && stat(cfg.aa_handoff.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+    }
+    void profile_check() {
+        if (!bus || !bus->connected()) return;
+        const bool want = !adapter.empty() && chosen() && aa_there();
+        if (want && !profile_registered && !profile_asked) {
+            profile_asked = true;
+            bus->call(kBluez, "/org/bluez", "org.bluez.ProfileManager1", "RegisterProfile", [](sd_bus_message* m) {
+                int r = sd_bus_message_append(m, "os", kProfilePath, kAaUuid);
+                if (r >= 0) r = sd_bus_message_open_container(m, 'a', "{sv}");
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "Name", "s", "Android Auto");
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "Role", "s", "server");
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "Channel", "q", kAaChannel);
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "Service", "s", kAaUuid);
+                // Only a bonded phone may connect (the engine asked for nothing); the agent is not asked
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "RequireAuthentication", "b", 1);
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "RequireAuthorization", "b", 0);
+                if (r >= 0) r = sd_bus_message_append(m, "{sv}", "AutoConnect", "b", 1);
+                if (r >= 0) r = sd_bus_message_close_container(m);
+                return r;
+            }, [this](const Reply& r) {
+                profile_asked = false;
+                if (r.ok() || r.error == "org.bluez.Error.AlreadyExists") profile_registered = true;
+                else std::fprintf(stderr, "phone: Android Auto's profile was refused: %s\n", r.error.c_str());
+                if (profile_registered) profile_check();   // things may have changed meanwhile
+            });
+        } else if (!want && profile_registered) {
+            profile_registered = false;
+            bus->call(kBluez, "/org/bluez", "org.bluez.ProfileManager1", "UnregisterProfile",
+                      [](sd_bus_message* m) { return sd_bus_message_append(m, "o", kProfilePath); }, {});
+        }
+    }
+    // Whether the Android Auto plugin comes or goes is seen here, once a second
+    void profile_tick() {
+        profile_check();
+        profile_timer = bus->after(1000, [this] { profile_tick(); });
+    }
+    int profile(sd_bus_message* m, const std::string& member) {
+        if (member == "Release") {
+            profile_registered = false;
+            return sd_bus_reply_method_return(m, "");
+        }
+        if (member == "RequestDisconnection") return sd_bus_reply_method_return(m, "");
+        const char* path = nullptr;
+        int fd = -1;
+        if (sd_bus_message_read(m, "oh", &path, &fd) < 0) return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "bad");
+        const Device* d = chosen();
+        if (!d || d->path != path) {
+            std::fprintf(stderr, "phone: an Android Auto connection refused: not the selected phone\n");
+            return sd_bus_reply_method_errorf(m, "org.bluez.Error.Rejected", "Not the selected phone");
+        }
+        if (!hand_over(fd, path)) {
+            std::fprintf(stderr, "phone: Android Auto did not take the connection\n");
+            return sd_bus_reply_method_errorf(m, "org.bluez.Error.Failed", "Android Auto did not take it");
+        }
+        return sd_bus_reply_method_return(m, "");
+    }
+    // One SOCK_SEQPACKET message on the Android Auto plugin's socket: the RFCOMM socket by SCM_RIGHTS, the phone's
+    // object path as text (engine patch 0006). Never waits: a full or missing socket is a refusal.
+    bool hand_over(int fd, const std::string& path) {
+        sockaddr_un a{};
+        if (cfg.aa_handoff.size() >= sizeof a.sun_path) return false;
+        a.sun_family = AF_UNIX;
+        std::memcpy(a.sun_path, cfg.aa_handoff.c_str(), cfg.aa_handoff.size());
+        const int s = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (s < 0) return false;
+        bool ok = ::connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+        if (ok) {
+            iovec iov{const_cast<char*>(path.data()), path.size()};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+            msghdr msg{};
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control;
+            msg.msg_controllen = sizeof control;
+            cmsghdr* c = CMSG_FIRSTHDR(&msg);
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(c), &fd, sizeof(int));
+            ok = ::sendmsg(s, &msg, MSG_NOSIGNAL) == ssize_t(path.size());
+        }
+        ::close(s);
+        return ok;   // BlueZ's fd is closed with its message; the Android Auto plugin has its own copy
+    }
 
     Device* device_by_id(const std::string& id) {
         for (auto& [p, dv] : devices) if (dv.id == id) return &dv;
@@ -192,6 +304,8 @@ struct Phone::Impl {
 
     // ---- the connection -----------------------------------------------------------------------------------------
     void connected() {
+        if (profile_timer) bus->cancel(profile_timer);
+        profile_tick();
         bus->on_signal("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", [this](sd_bus_message* m) {
             const char *name = nullptr, *old = nullptr, *now = nullptr;
             if (sd_bus_message_read(m, "sss", &name, &old, &now) < 0) return;
@@ -325,6 +439,7 @@ struct Phone::Impl {
     }
 
     void lost() {
+        if (profile_timer) { bus->cancel(profile_timer); profile_timer = 0; }
         owned.clear();
         bluez_down();
         ofono_down();
@@ -361,6 +476,7 @@ struct Phone::Impl {
     }
 
     void bluez_down() {
+        profile_registered = profile_asked = false;   // BlueZ forgets it with itself
         if (pending) { sd_bus_message_unref(pending); pending = nullptr; }
         adapter.clear();
         powered = false;
@@ -928,6 +1044,14 @@ Phone::Phone(Config config, std::function<void()> changed) : d(std::make_unique<
         SD_BUS_VTABLE_END,
     };
     d->bus->add_object(kAgentPath, "org.bluez.Agent1", vtable, this);
+    static const sd_bus_vtable profile[] = {
+        SD_BUS_VTABLE_START(0),
+        SD_BUS_METHOD("Release", "", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->profile(m, "Release"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("NewConnection", "oha{sv}", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->profile(m, "NewConnection"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("RequestDisconnection", "o", "", [](sd_bus_message* m, void* u, sd_bus_error*) { return static_cast<Phone*>(u)->profile(m, "RequestDisconnection"); }, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_VTABLE_END,
+    };
+    d->bus->add_object(kProfilePath, "org.bluez.Profile1", profile, this);
 }
 
 Phone::~Phone() { d->bus.reset(); }
@@ -938,6 +1062,7 @@ void Phone::start() {
 }
 
 int Phone::agent(sd_bus_message* m, const char* member) { return d->agent(m, member); }
+int Phone::profile(sd_bus_message* m, const char* member) { return d->profile(m, member); }
 
 View Phone::now() { return d->bus->ask<View>([this] { return d->view(); }, kAsk).value_or(View{}); }
 

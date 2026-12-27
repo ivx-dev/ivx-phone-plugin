@@ -20,7 +20,10 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -114,7 +117,7 @@ static bool exists(const std::string& path) { struct stat s{}; return stat(path.
 
 // ---- the rig ---------------------------------------------------------------------------------------------------
 struct Rig {
-    std::string dir, socket, address, vcards, config;
+    std::string dir, socket, address, vcards, config, aa;
     pid_t bus = 0, standin = 0, presenter = 0;
     int standin_out = -1;     // kept open: a stand-in that prints into a closed pipe dies of it
     sd_bus* client = nullptr;
@@ -126,8 +129,9 @@ struct Rig {
         vcards = temp_dir("/dev/shm");
         CHECK(in_memory(vcards));
         config = dir + "/phone.json";
+        aa = dir + "/aa";    // the Android Auto plugin's hand-over socket: there only while a case listens on it
         std::ofstream(config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << address
-                              << "\", \"contacts_again_s\": 600}}}\n";
+                              << "\", \"contacts_again_s\": 600, \"aa_handoff\": \"" << aa << "\"}}}\n";
     }
     ~Rig() {
         if (client) sd_bus_flush_close_unref(client);
@@ -677,6 +681,90 @@ static void parked_from_state_management() {
     CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK && r.now().parked);
 }
 
+// Android Auto's plugin, as its engine (patch 0006) listens for the phone plugin's hand-over: one SOCK_SEQPACKET message.
+struct AndroidAuto {
+    std::string path;
+    int s = -1;
+    explicit AndroidAuto(const std::string& at) : path(at) {
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        std::memcpy(a.sun_path, path.c_str(), path.size());
+        s = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+        ::unlink(path.c_str());
+        CHECK(s >= 0 && ::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(s, 2) == 0);
+    }
+    ~AndroidAuto() { gone(); }
+    void gone() {
+        if (s < 0) return;
+        ::close(s);
+        ::unlink(path.c_str());
+        s = -1;
+    }
+    // What was handed over within ms: the phone's object path, and the socket (-1: nothing)
+    std::pair<std::string, int> taken(int ms) {
+        pollfd p{s, POLLIN, 0};
+        if (::poll(&p, 1, ms) <= 0) return {"", -1};
+        const int c = ::accept4(s, nullptr, nullptr, SOCK_CLOEXEC);
+        if (c < 0) return {"", -1};
+        char text[256] = {};
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+        iovec iov{text, sizeof text - 1};
+        msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof control;
+        int fd = -1;
+        pollfd q{c, POLLIN, 0};
+        if (::poll(&q, 1, 1000) > 0 && ::recvmsg(c, &msg, MSG_CMSG_CLOEXEC) > 0)
+            for (cmsghdr* h = CMSG_FIRSTHDR(&msg); h; h = CMSG_NXTHDR(&msg, h))
+                if (h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_RIGHTS) std::memcpy(&fd, CMSG_DATA(h), sizeof(int));
+        ::close(c);
+        return {text, fd};
+    }
+};
+
+// Step 4: Android Auto's RFCOMM profile, registered with BlueZ only while a paired phone is selected and the Android Auto
+// plugin listens; its connection handed over on the plugin's socket, and only the selected phone's; unregistered when
+// either goes.
+static void android_auto_profile() {
+    const std::string uuid = "4de17a00-52cb-11e6-bdf4-0800200c9a66";
+    Rig r;
+    r.up();
+    r.phone_connected();
+    sleep_ms(1500);
+    CHECK(r.called("RegisterProfile") == 0);                         // no Android Auto plugin: no profile
+    auto aa = std::make_unique<AndroidAuto>(r.aa);
+    CHECK(r.until([&](const PhoneState&) { return r.called("RegisterProfile", uuid) == 1; }, 4000));
+    CHECK(r.called("RegisterProfile", "\"RequireAuthentication\": true") == 1);
+    // Another paired phone, not the selected one: refused, nothing handed over
+    r.doing("org.bluez", "{\"phone\": {\"address\": \"00:00:5E:00:53:02\", \"alias\": \"Other phone\", \"paired\": true}}");
+    r.doing("org.bluez", "{\"profile_connection\": {\"uuid\": \"" + uuid + "\", \"address\": \"00:00:5E:00:53:02\"}}");
+    CHECK(r.until([&](const PhoneState&) { return r.called("NewConnection:answer", "refused") == 1; }));
+    CHECK(aa->taken(500).second < 0);
+    // The selected phone: handed over, its path and a socket that reaches the phone
+    r.doing("org.bluez", "{\"profile_connection\": {\"uuid\": \"" + uuid + "\"}}");
+    const auto [path, fd] = aa->taken(3000);
+    CHECK(fd >= 0 && path == "/org/bluez/hci0/dev_00_00_5E_00_53_01");
+    CHECK(::write(fd, "hello", 5) == 5);
+    ::close(fd);
+    CHECK(r.until([&](const PhoneState&) { return r.doing("org.bluez", "{\"profile_says\": {}}").find("hello") != std::string::npos; }));
+    CHECK(r.until([&](const PhoneState&) { return r.called("NewConnection:answer", "taken") == 1; }));
+    // The Android Auto plugin goes: unregistered; it comes back: registered again
+    aa->gone();
+    CHECK(r.until([&](const PhoneState&) { return r.called("UnregisterProfile") == 1; }, 4000));
+    aa = std::make_unique<AndroidAuto>(r.aa);
+    CHECK(r.until([&](const PhoneState&) { return r.called("RegisterProfile", uuid) == 2; }, 4000));
+    // No paired phone selected any more: unregistered
+    const auto st = r.now();
+    std::string selected;
+    for (size_t i = 0; i < st.devices_count; ++i) if (std::string(st.devices[i].label) == "Test phone") selected = st.devices[i].device;
+    PhoneForgetAsk f{};
+    put(f.device, selected);
+    CHECK(r.ask<PhoneAnswer>(f).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState&) { return r.called("UnregisterProfile") == 2; }, 4000));
+}
+
 // Leaving parked closes pairing: the adapter is made invisible again.
 static void pairing_closes_when_driving() {
     Rig r;
@@ -761,6 +849,7 @@ int main(int argc, char** argv) {
         {"forget_drops_memory", forget_drops_memory},
         {"pairing_only_parked", pairing_only_parked},
         {"parked_from_state_management", parked_from_state_management},
+        {"android_auto_profile", android_auto_profile},
         {"pairing_cancelled", pairing_cancelled},
         {"pairing_closes_when_driving", pairing_closes_when_driving},
         {"sound_never_connects_a_card", sound_never_connects_a_card},

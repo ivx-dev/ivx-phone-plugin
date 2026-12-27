@@ -86,6 +86,7 @@ void PhonePlugin::init(PhonePluginState& s) {
     phone::Config c;
     c.bus = params.str("bus", "system");
     c.contacts_again_s = params.u32("contacts_again_s", 600);
+    c.aa_handoff = params.str("aa_handoff", "");   // the Android Auto plugin's IVX_AA_BT_HANDOFF
     // obexd writes the vCards into the plugin's RuntimeDirectory (tmpfs, IVX-IMP-003 v0.2 section 5)
     const char* runtime = std::getenv("RUNTIME_DIRECTORY");
     std::string dir = runtime ? runtime : "/run/ivx-phone";
