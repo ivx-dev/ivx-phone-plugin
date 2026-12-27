@@ -9,11 +9,23 @@ cc_test(
     args = ["$(rootpath //apps/PhonePlugin/main:phone)", "$(rootpath //tests/standins:standins/standin.py)"],
     copts = ["-Wall", "-Wextra", "-Wno-unused-parameter"],
     data = ["//apps/PhonePlugin/main:phone", "//tests/standins:standins", "//tests/standins:standins/standin.py",
-            "@pero_theia//services/sm/main:sm"],
+            "@pero_theia//services/sm/main:sm", "@ivx_hmi//audiod:ivx-audiod-fixture", "//:plugin.yaml"],
     # Theia's State Management, which the case tells the car's state as the vehicle observer does: parked_from_state_management
-    env = {"PHONE_SM": "$(rootpath @pero_theia//services/sm/main:sm)"},
+    # ivx-audiod's fixture with its node port, and this plugin's plugin.yaml in its plugins: the step 6 cases (the Call role)
+    env = {"PHONE_SM": "$(rootpath @pero_theia//services/sm/main:sm)", "PHONE_AUDIOD": "$(rootpath @ivx_hmi//audiod:ivx-audiod-fixture)",
+           "PHONE_MANIFEST": "$(rootpath //:plugin.yaml)"},
     env_inherit = ["PHONE_CASE"],
     # TIPC's names are the namespace's: nothing outside is met.
     tags = ["block-network", "resources:tipc:1"],
     deps = ["//apps/PhonePlugin/lib:phone_lib", "@pero_theia//platform/proto:platform_protos", "@sdbus"],
+)
+
+# The Call role's turn alone, with a port and a clock of the test's: what is asked of the audio service, and when.
+cc_test(
+    name = "call_turn_test",
+    size = "small",
+    srcs = ["call_turn_test.cc"],
+    copts = ["-Wall", "-Wextra"],
+    env_inherit = ["PHONE_CASE"],
+    deps = ["//apps/PhonePlugin/impl:call_turn"],
 )

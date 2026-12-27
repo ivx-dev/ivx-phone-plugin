@@ -1,6 +1,7 @@
 package system.phone
 
 import system.ivx_plugin.*
+import system.ivxaudio.*
 
 composition PhonePlugin { prototype PhonePlugin phone_plugin }    // a process: the presenter
 composition PhoneView   { prototype PhoneView   phone_view }      // a library (gen-fc --library)
@@ -9,7 +10,9 @@ composition PhoneView   { prototype PhoneView   phone_view }      // a library (
 composition PhoneWiring {
     prototype PhonePlugin process
     prototype PhoneView   view
+    prototype AudioPort   ivx_audiod
     connect view.control to process.control
+    connect process.audio to ivx_audiod.focus
 }
 
 // What is deployed. The view is not: the process that loads it is another system's.

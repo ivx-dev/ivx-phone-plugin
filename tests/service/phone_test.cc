@@ -49,7 +49,7 @@ THEIA_DECLARE_REMOTE_CODEC(system_services_sm_SystemBoot)
 THEIA_DECLARE_REMOTE_CODEC(system_services_sm_StartupComplete)
 THEIA_DECLARE_REMOTE_CODEC(system_services_sm_VehicleObserved)
 
-static std::string presenter_bin, standin_py;
+static std::string presenter_bin, standin_py, audiod_bin, manifest_yaml;
 static std::vector<pid_t> children;
 static std::vector<std::string> scratch;
 
@@ -278,6 +278,106 @@ struct Rig {
 
 template <size_t N> static void put(char (&to)[N], const std::string& from) { to[from.copy(to, N - 1)] = '\0'; }
 template <class M> static M on(uint32_t session, uint32_t call) { M m{}; m.session = session; m.call = call; return m; }
+
+// ivx-audiod's fixture, the audio service on its simulated backend (ivx-hmi audiod/fixture.cpp): the node port at the
+// product's address (TIPC's names are this test's namespace's), this plugin's own plugin.yaml in its plugins and the
+// platform's entry of the phone's part, and a stand-in of the phone's Bluetooth card. Commands on its stdin, "done" after each.
+struct Audio {
+    std::string dir;
+    pid_t pid = 0;
+    int in = -1, out = -1;
+    std::string seen;
+
+    explicit Audio(const std::string& d) : dir(d + "/audio") {
+#if defined(__aarch64__)
+        const std::string arch = "/view/aarch64";
+#else
+        const std::string arch = "/view/x86_64";
+#endif
+        for (const std::string& sub : std::vector<std::string>{"", "/plugins", "/plugins/phone", "/plugins/phone/view", "/plugins/phone" + arch, "/services"})
+            mkdir((dir + sub).c_str(), 0700);
+        std::ofstream(dir + "/plugins/phone" + arch + "/libPhoneView.so") << "x";   // its view is there, as installed (not loaded here)
+        std::ifstream from(manifest_yaml);
+        std::ofstream(dir + "/plugins/phone/plugin.yaml") << from.rdbuf();
+        std::ofstream(dir + "/services/phone.yaml") << "name: phone\nunit: wireplumber@bluetooth.service\naudio: {role: Call}\n";   // audiod/README.md: the unit that makes the call's sound
+        start();
+    }
+    ~Audio() { end(); }
+    void start() {
+        int i[2], o[2];
+        CHECK(pipe(i) == 0 && pipe(o) == 0);
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, i[0], 0);
+        posix_spawn_file_actions_adddup2(&fa, o[1], 1);
+        posix_spawn_file_actions_addclose(&fa, i[1]);
+        posix_spawn_file_actions_addclose(&fa, o[0]);
+        const std::vector<std::string> argv = {audiod_bin, "--socket", dir + "/audio.sock", "--plugins", dir + "/plugins", "--services", dir + "/services", "--node"};
+        std::vector<char*> a;
+        for (const auto& x : argv) a.push_back(const_cast<char*>(x.c_str()));
+        a.push_back(nullptr);
+        char* env[] = {const_cast<char*>("LC_ALL=C.UTF-8"), const_cast<char*>("QT_QPA_PLATFORM=offscreen"), nullptr};
+        CHECK(posix_spawn(&pid, a[0], &fa, nullptr, a.data(), env) == 0);
+        posix_spawn_file_actions_destroy(&fa);
+        children.push_back(pid);
+        close(i[0]);
+        close(o[1]);
+        in = i[1];
+        out = o[0];
+        seen.clear();
+        CHECK(wait_for("listening", 0, 10000));
+    }
+    void end() {
+        if (pid) stop(pid);
+        pid = 0;
+        if (in >= 0) close(in);
+        if (out >= 0) close(out);
+        in = out = -1;
+    }
+    bool wait_for(const std::string& text, size_t from, int ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (seen.find(text, from) == std::string::npos) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) return false;
+            pollfd f{out, POLLIN, 0};
+            if (poll(&f, 1, int(left)) <= 0) continue;
+            char buf[512];
+            const ssize_t n = read(out, buf, sizeof buf);
+            if (n <= 0) return false;
+            seen.append(buf, size_t(n));
+        }
+        return true;
+    }
+    std::string tell(const std::string& command) {   // what it printed, once carried out
+        const size_t from = seen.size();
+        const std::string line = command + "\n";
+        CHECK(write(in, line.data(), line.size()) == ssize_t(line.size()));
+        CHECK(wait_for("done\n", from, 20000));
+        return seen.substr(from);
+    }
+    // The phone's sound as it is heard: 1 while its Call turn is granted, 0 while not
+    bool heard(const char* gain, int ms = 4000) {
+        const std::string want = std::string("volume wireplumber@bluetooth.service ") + gain + "\n";
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        std::string last;
+        do {
+            last = tell("volume");
+            if (last.find(want) != std::string::npos) return true;
+            sleep_ms(100);
+        } while (std::chrono::steady_clock::now() < until);
+        std::fprintf(stderr, "heard: %s not in %s\n", want.c_str(), last.c_str());
+        return false;
+    }
+};
+
+static uint32_t answered_call(Rig& r, uint32_t s) {
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0101\"}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    const uint32_t id = r.call(r.now(), PHONE_INCOMING)->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    return id;
+}
 
 // ---- the cases ---------------------------------------------------------------------------------------------------
 
@@ -801,6 +901,118 @@ static void sound_never_connects_a_card() {
     CHECK(r.called("Connect", "HandsfreeAudioCard") == 0);
 }
 
+// Step 6: a call takes the Call role at the audio service, and gives it back when it has ended. A ring alone does not:
+// the phone's sound is heard (its turn granted) only once the call is answered, and not after it.
+static void call_takes_the_call_role() {
+    Rig r;
+    Audio a(r.dir);
+    r.up();
+    const uint32_t s = r.phone_connected();
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("0.0000"));
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    sleep_ms(1500);
+    CHECK(a.heard("0.0000", 200));   // ringing: not taken
+    const uint32_t id = r.call(r.now(), PHONE_INCOMING)->call;
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    CHECK(a.heard("1.0000"));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_ACTIVE); }));
+    CHECK(a.heard("0.0000"));
+}
+
+// Step 6: dialling takes the Call role already (the phone's tones, the far side's ring), before anyone answers
+static void dialling_takes_the_call_role() {
+    Rig r;
+    Audio a(r.dir);
+    r.up();
+    const uint32_t s = r.phone_connected();
+    a.tell("play wireplumber@bluetooth.service");
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0110");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_OK);
+    CHECK(a.heard("1.0000"));
+    r.doing("org.ofono", "{\"far_alerting\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ALERTING); }));
+    CHECK(a.heard("1.0000"));
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { const auto* c = r.call(st, PHONE_ENDED); return c && c->ended == PHONE_ENDED_REMOTE; }));
+    CHECK(a.heard("0.0000"));
+}
+
+// Step 6: SoundTo is the audio service's Route, which sets the phone's card; the presenter connects no card itself.
+// Without a phone's card the call is heard nowhere here (NONE); without a call nothing is routed.
+static void sound_to_by_the_audio_service() {
+    Rig r;
+    Audio a(r.dir);
+    r.up();
+    const uint32_t s = r.phone_connected();
+    PhoneSoundTo t{};
+    t.session = s;
+    t.sound = PHONE_SOUND_CAR;
+    CHECK(r.ask<PhoneAnswer>(t).reason == PLUGIN_REFUSED);   // no call
+    const uint32_t id = answered_call(r, s);
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000"));
+    const auto none = r.ask<PhoneAnswer>(t);   // the fixture starts without a phone's card
+    CHECK(none.reason == PLUGIN_REFUSED && r.call(none.state, PHONE_ACTIVE)->sound == PHONE_SOUND_NONE);
+    a.tell("card there");
+    const size_t from = a.seen.size();
+    const auto car = r.ask<PhoneAnswer>(t);
+    CHECK(car.reason == PLUGIN_OK && r.call(car.state, PHONE_ACTIVE)->sound == PHONE_SOUND_CAR);
+    CHECK(a.wait_for("route car\n", from, 3000));
+    t.sound = PHONE_SOUND_HANDSET;
+    const auto handset = r.ask<PhoneAnswer>(t);
+    CHECK(handset.reason == PLUGIN_OK && r.call(handset.state, PHONE_ACTIVE)->sound == PHONE_SOUND_HANDSET);
+    CHECK(a.wait_for("route handset\n", from, 3000));
+    t.sound = PHONE_SOUND_NONE;
+    CHECK(r.ask<PhoneAnswer>(t).reason == PLUGIN_INVALID);
+    CHECK(r.called("Connect", "HandsfreeAudioCard") == 0);
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_ACTIVE); }));
+    const size_t after = a.seen.size();
+    t.sound = PHONE_SOUND_CAR;
+    CHECK(r.ask<PhoneAnswer>(t).reason == PLUGIN_REFUSED);
+    CHECK(!a.wait_for("route ", after, 300));
+}
+
+// Step 6: Mute is the phone's own (oFono's CallVolume.Muted), set there, and shown as the phone says it; no call: refused
+static void mute_on_the_phone() {
+    Rig r;
+    r.up();
+    const uint32_t s = r.phone_connected();
+    PhoneMute m{};
+    m.on = true;
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
+    CHECK(r.called("SetProperty", "Muted") == 0);
+    answered_call(r, s);
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& st) { return st.muted; }));
+    CHECK(r.called("SetProperty", "Muted") == 1);
+    m.on = false;
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& st) { return !st.muted; }));
+    CHECK(r.called("SetProperty", "Muted") == 2);
+}
+
+// Step 6: the audio service restarted during a call: it knows no lease of ours, and the call takes its turn again
+static void audio_service_restarted() {
+    Rig r;
+    Audio a(r.dir);
+    r.up();
+    answered_call(r, r.phone_connected());
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000"));
+    a.end();
+    sleep_ms(500);
+    a.start();
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000", 8000));
+}
+
 // An older link's session is refused: CON-02, a new link is a new session.
 static void old_session_refused() {
     Rig r;
@@ -825,6 +1037,9 @@ int main(int argc, char** argv) {
     char real[4096];
     presenter_bin = realpath(argv[1], real) ? real : argv[1];
     standin_py = realpath(argv[2], real) ? real : argv[2];
+    // The audio service's fixture and this plugin's plugin.yaml, for the step 6 cases
+    if (const char* a = std::getenv("PHONE_AUDIOD")) audiod_bin = realpath(a, real) ? real : a;
+    if (const char* m = std::getenv("PHONE_MANIFEST")) manifest_yaml = realpath(m, real) ? real : m;
     signal(SIGPIPE, SIG_IGN);
     // The replies to our calls come in through the process's TIPC mux
     rt::TipcMux mux;
@@ -854,6 +1069,11 @@ int main(int argc, char** argv) {
         {"pairing_closes_when_driving", pairing_closes_when_driving},
         {"sound_never_connects_a_card", sound_never_connects_a_card},
         {"old_session_refused", old_session_refused},
+        {"call_takes_the_call_role", call_takes_the_call_role},
+        {"dialling_takes_the_call_role", dialling_takes_the_call_role},
+        {"sound_to_by_the_audio_service", sound_to_by_the_audio_service},
+        {"mute_on_the_phone", mute_on_the_phone},
+        {"audio_service_restarted", audio_service_restarted},
     };
     const char* only = argc > 3 ? argv[3] : std::getenv("PHONE_CASE");
     int ran = 0;

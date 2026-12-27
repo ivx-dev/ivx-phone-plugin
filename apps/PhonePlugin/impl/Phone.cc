@@ -1239,6 +1239,20 @@ Result Phone::tones(uint32_t session, uint32_t call, const std::string& digits) 
     }, kAsk).value_or(late());
 }
 
+Result Phone::mute(bool on) {
+    return d->bus->ask_later<Result>([this, on](std::function<void(Result)> done) {
+        auto& x = *d;
+        if (x.modem.empty()) return done(x.refused("no phone is connected for calls"));
+        bool calling = false;
+        for (const auto& [id, c] : x.calls)
+            calling = calling || c.state == CallState::Dialling || c.state == CallState::Alerting || c.state == CallState::Active ||
+                      c.state == CallState::Held;
+        if (!calling) return done(x.refused("there is no call to mute"));
+        x.ask(x.modem, "org.ofono.CallVolume", "SetProperty", done,
+              [on](sd_bus_message* m) { return sd_bus_message_append(m, "sv", "Muted", "b", int(on)); });
+    }, kAsk).value_or(late());
+}
+
 ContactPage Phone::contacts(uint32_t session, const std::string& query, uint32_t from, uint32_t count) {
     return d->bus->ask<ContactPage>([this, session, query, from, count]() -> ContactPage {
         auto& x = *d;

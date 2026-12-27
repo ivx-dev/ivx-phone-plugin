@@ -13,7 +13,7 @@ bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "ivx_hmi", version = "0.0.0")
 git_override(
     module_name = "ivx_hmi",
-    commit = "4b0334b8ec2e230fcae5bd3ea579681f90632f05",
+    commit = "d2d6921fe05f672da82510f622704fefe1d10b52",   # audiod: the Call role, its route; the phone's part is WirePlumber's Bluetooth unit (step 6)
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
 )
 
@@ -29,6 +29,13 @@ hmi_deps = use_extension("@ivx_hmi//bazel:deps.bzl", "hmi_deps")
 use_repo(hmi_deps, "noble_grpc")
 
 register_toolchains("@ivx_toolchain//toolchain:all")
+
+# ivx-hmi's own Python, which its messages' generator (audiod's model, @ivx_hmi//audiod/node) and its pip wheels are made for
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.10",
+)
 
 bazel_dep(name = "ivx", version = "0.0.0")
 git_override(

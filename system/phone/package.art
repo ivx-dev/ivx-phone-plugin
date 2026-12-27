@@ -5,6 +5,7 @@
 package system.phone
 
 import system.ivx_plugin.*
+import system.ivxaudio.*
 
 enum PhoneFunction {                // calls, contacts, history: what the phone gives
     PHONE_FUNCTION_UNSET = 0
@@ -72,7 +73,7 @@ message PhoneState {
     int32 battery                           // 0 to 5; -1 not given
     string carrier [max_size:32]            // the network's name ("operator" is a C++ keyword: nanopb's field would not compile)
     repeated PhoneCall active [max_count:3]
-    bool muted                              // our microphone's link in the audio graph (ivx-audiod), not the phone's
+    bool muted                              // the call's microphone muted: oFono's CallVolume.Muted, which Mute sets (revisor, step 6)
     PhonePairing pairing
     string code [max_size:8]                // the six digits while CONFIRM
     bool parked                             // as the car reports it; pairing opens only parked
@@ -136,6 +137,8 @@ node atomic PhonePlugin {         // the presenter (the plugin convention names 
     ports {
         server control provides PhoneControl
         sender events  provides PhoneEvents
+        client audio requires AudioFocus             // the Call role's turn and its route (ivx-audiod's node port)
+        receiver decisions requires AudioDecisions
     }
     params {
         bus: string = "system"                  // the D-Bus of BlueZ, oFono and obexd; tests give a private one's address

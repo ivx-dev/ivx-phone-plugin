@@ -12,6 +12,15 @@ package(default_visibility = ["//visibility:public"])
 # BOTH the lib (which #includes "impl/<Node>_state.hh" as the GenServer
 # State type) and the impl can depend on it WITHOUT a lib<->impl cycle:
 #   phone_state  ←  lib  ←  impl
+# The Call role's turn at the audio service: its rules alone, which know no Theia (tests/service:call_turn_test)
+cc_library(
+    name = "call_turn",
+    srcs = ["CallTurn.cc"],
+    hdrs = ["CallTurn.hh"],
+    includes = [".."],
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
+)
+
 cc_library(
     name = "phone_state",
     hdrs = [
@@ -25,6 +34,7 @@ cc_library(
     includes = [".."],
     copts = ["-std=c++17", "-fPIC"],
     deps = [
+        ":call_turn",
         "@sdbus",
         "@ivx_hmi//plugins/common:plugin",
         "@ivx_hmi//vehicle/state:car_watch",

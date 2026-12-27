@@ -217,6 +217,7 @@ int main(int argc, char** argv) {
             phone_plugin_cfg, phone_plugin);
         config_mux.register_call<PhoneProfileAsk, PhoneProfileAnswer>(
             phone_plugin_cfg, phone_plugin);
+        config_mux.register_cast<FocusDecision>(phone_plugin_cfg, phone_plugin);
         // ---- process groups (pg): MANUAL pub/sub control (OTP pg shape) ----
         // The node OWNS its membership: pg_join<T>() to CONSUME a group,
         // pg_watch<T>()/broadcast_*() to PRODUCE, pg_leave<T>() to stop — from its

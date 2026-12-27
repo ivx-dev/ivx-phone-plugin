@@ -65,6 +65,13 @@ using PhoneForgetAsk = system_phone_PhoneForgetAsk;
 using PhoneCar = system_phone_PhoneCar;
 using PhoneProfileAsk = system_phone_PhoneProfileAsk;
 using PhoneProfileAnswer = system_phone_PhoneProfileAnswer;
+using FocusRequest = system_ivxaudio_FocusRequest;
+using FocusAnswer = system_ivxaudio_FocusAnswer;
+using FocusRenew = system_ivxaudio_FocusRenew;
+using FocusRelease = system_ivxaudio_FocusRelease;
+using FocusIntent = system_ivxaudio_FocusIntent;
+using CallRouteAsk = system_ivxaudio_CallRouteAsk;
+using FocusDecision = system_ivxaudio_FocusDecision;
 
 
 
@@ -192,6 +199,8 @@ public:
     // TraceControl) the handler signature is identical and only
     // gets emitted once. handle_call/handle_cast dispatch by
     // request type, not by port.
+
+    void handle_cast(const FocusDecision& msg, PhonePluginState& s);
 
 
     PhoneState handle_call(const PhoneNow& req,

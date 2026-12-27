@@ -1,9 +1,12 @@
 // The phone presenter's handlers (system.phone): the model's operations, answered from impl/Phone. Apache-2.0.
 #include "lib/PhonePlugin.hh"
 
+#include "lib/PhonePlugin_netgraph.hh"
 #include "lib/ivx_plugin_codecs.hh"
+#include "TimerService.hh"
 #include "ParamsConfig.hh"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -12,8 +15,111 @@ namespace system_phone {
 namespace {
 
 using system_ivx_plugin::PluginReason;
-
 template <size_t N> void put(char (&to)[N], const std::string& from) { to[from.copy(to, N - 1)] = '\0'; }
+namespace rt = ::theia::runtime;
+using phone::CallTurn;
+
+#define FOCUS(kind, word) system_ivxaudio_Focus##kind##_Focus##kind##_FOCUS_##word
+constexpr int Reach = 300, Answered = 500;   // ms the audio service has: each call bounded, under handler_limit_ms
+constexpr const char* Part = "phone";        // the platform's entry (audiod/README.md), and the role this plugin asks
+constexpr const char* Role = "Call";
+constexpr int TickMs = 1000;
+
+// The audio service's node port, as the Call turn needs it
+class AudioPort : public CallTurn::Port {
+public:
+    AudioPort(PhonePlugin& node, std::string start) : node_(node), start_(std::move(start)) {}
+    CallTurn::Asked request() override {
+        if (!reach()) return {};
+        auto m = mine<FocusRequest>();
+        put(m.service, Part);
+        put(m.role, Role);
+        m.mode = FOCUS(Mode, GAIN);   // renewed while the call lasts: a transient gain would pause, not duck (README)
+        const auto r = rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+        if (r.tag != rt::CallTag::Reply || r.reply.reason == FOCUS(Reason, NO_ANSWER)) return {};
+        if (r.reply.reason != FOCUS(Reason, OK)) {
+            std::fprintf(stderr, "phone: the Call role was refused: reason %d\n", int(r.reply.reason));
+            return {true, 0, CallTurn::State::None};
+        }
+        return {true, r.reply.lease, state(r.reply.state)};
+    }
+    bool renew(uint64_t lease) override {
+        if (!ref_) return false;
+        auto m = mine<FocusRenew>();
+        m.lease = lease;
+        const auto r = rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+        return r.tag != rt::CallTag::Reply || r.reply.reason != FOCUS(Reason, UNKNOWN_LEASE);   // no answer: kept, "down" says the rest
+    }
+    void release(uint64_t lease) override {
+        if (!ref_) return;
+        auto m = mine<FocusRelease>();
+        m.lease = lease;
+        rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+    }
+    CallTurn::Routed route(phone::Sound to) override {
+        if (!reach()) return CallTurn::Routed::NoAnswer;
+        auto m = mine<CallRouteAsk>();
+        put(m.service, Part);
+        put(m.role, Role);
+        m.route = to == phone::Sound::Car ? system_ivxaudio_CallRoute_CallRoute_ROUTE_CAR : system_ivxaudio_CallRoute_CallRoute_ROUTE_HANDSET;
+        const auto r = rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+        if (r.tag != rt::CallTag::Reply || r.reply.reason == FOCUS(Reason, NO_ANSWER)) return CallTurn::Routed::NoAnswer;
+        switch (r.reply.reason) {
+            case FOCUS(Reason, OK): return CallTurn::Routed::Ok;
+            case FOCUS(Reason, NO_CARD): return CallTurn::Routed::NoCard;
+            case FOCUS(Reason, AUDIO_FAILED): return CallTurn::Routed::Failed;
+            default: return CallTurn::Routed::Refused;
+        }
+    }
+    void gone() { ref_.reset(); }
+    static CallTurn::State state(system_ivxaudio_FocusState s) {
+        switch (s) {
+            case FOCUS(State, ACTIVE): return CallTurn::State::Granted;
+            case FOCUS(State, PENDING):
+            case FOCUS(State, DELAYED):
+            case FOCUS(State, SUSPENDED): return CallTurn::State::Waiting;
+            default: return CallTurn::State::None;
+        }
+    }
+
+private:
+    bool reach() {
+        if (ref_) return true;
+        auto ref = std::make_unique<netgraph::AudioPortRef>();
+        if (!ref->connect(Reach)) return false;
+        ref_ = std::move(ref);
+        ref_->monitor(node_);   // "down:ivx_audiod" when it goes
+        return true;
+    }
+    template <class M> M mine() const {
+        M m{};
+        m.plugin = PhonePlugin::kTipcInstance;
+        put(m.start, start_);
+        return m;
+    }
+    PhonePlugin& node_;
+    const std::string start_;
+    std::unique_ptr<netgraph::AudioPortRef> ref_;
+};
+
+// A call in progress takes the Call role: dialling, ringing at the other side, active or held. A ring alone does not.
+bool calling(const phone::View& v) {
+    for (const auto& c : v.active)
+        if (c.state == phone::CallState::Dialling || c.state == phone::CallState::Alerting || c.state == phone::CallState::Active ||
+            c.state == phone::CallState::Held)
+            return true;
+    return false;
+}
+
+// The Call turn follows the phone's calls, at each change and at each tick while it is busy
+void follow(PhonePlugin& node, PhonePluginState& s) {
+    s.turn->calls(calling(s.phone->now()), std::chrono::steady_clock::now());
+    if (s.turn->busy() && !s.ticking) {
+        s.ticking = true;
+        rt::process_timers().send_after(TickMs, node, "turn");
+    }
+}
+
 
 PluginReason reason(phone::Said s) {
     switch (s) {
@@ -59,11 +165,11 @@ PhoneState whole(const PhonePluginState& s) {
         put(o.name, c.name);
         o.since_s = c.was_active && c.state != phone::CallState::Ended
                         ? uint32_t(std::chrono::duration_cast<std::chrono::seconds>(now - c.active_at).count()) : 0;
-        // Where the sound is, is the audio service's to say (IVX-IMP-003 v0.2 section 3): not known here yet
-        o.sound = PHONE_SOUND_UNSET;
+        // Where the call is heard: as the audio service last took it (Route), while the Call turn is ours; else not said
+        o.sound = static_cast<PhoneSound>(s.turn ? s.turn->sound() : phone::Sound::Unset);
         o.phone_muted = v.phone_muted;
     }
-    m.muted = false;   // our microphone's link is the audio service's (ivx-audiod): not told here yet
+    m.muted = v.phone_muted;   // Mute sets it on the phone (oFono's CallVolume.Muted), and the phone's word is shown
     m.pairing = static_cast<PhonePairing>(v.pairing);
     put(m.code, v.code);
     m.parked = v.parked;
@@ -99,12 +205,37 @@ void PhonePlugin::init(PhonePluginState& s) {
     s.watch = std::make_unique<ivx::CarWatch>([p = s.phone.get()](ivx::CarState now, bool heard) { p->car(heard && now == ivx::CarState::Parked, 0); });
     pg_watch<PhoneState>([this] { ::theia::runtime::post_info(*this, "listeners"); });
     s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, ivx::plugin::Identity{tipc_instance(), "phone", s.start, "0.1.0", ""});
+    s.audio = std::make_unique<AudioPort>(*this, s.start);
+    s.turn = std::make_unique<CallTurn>(*s.audio);
 }
+
 
 void PhonePlugin::handle_info(const char* info, PhonePluginState& s) {
     const std::string i = info;
-    if (i == "state") ++s.revision;
-    if (i == "state" || i == "listeners") broadcast_events_phone_state(whole(s));
+    if (i == "turn") s.ticking = false;
+    if (i == "down:ivx_audiod") {   // the audio service went away: whoever comes next knows no lease of ours
+        static_cast<AudioPort&>(*s.audio).gone();
+        s.turn->gone();
+    }
+    if (i == "state" || i == "turn" || i == "down:ivx_audiod") {
+        const auto before = s.turn->sound();
+        follow(*this, s);
+        if (i != "state" && s.turn->sound() == before) return;   // nothing shown changed
+        ++s.revision;
+        broadcast_events_phone_state(whole(s));
+        return;
+    }
+    if (i == "listeners") broadcast_events_phone_state(whole(s));
+}
+
+void PhonePlugin::handle_cast(const FocusDecision& m, PhonePluginState& s) {
+    const auto before = s.turn->sound();
+    s.turn->decided(m.lease, AudioPort::state(m.state));
+    if (s.turn->sound() != before) {
+        ++s.revision;
+        broadcast_events_phone_state(whole(s));
+    }
+    follow(*this, s);
 }
 
 PhoneState PhonePlugin::handle_call(const PhoneNow&, PhonePluginState& s) { return whole(s); }
@@ -138,14 +269,30 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneTones& m, PhonePluginState& s) {
     return answered(s.phone->tones(m.session, m.call, m.digits), s);
 }
 
-PhoneAnswer PhonePlugin::handle_call(const PhoneMute&, PhonePluginState& s) {
-    // Our microphone's link in the audio graph is ivx-audiod's; its operation is step 6 of the plan
-    return answered(phone::Result{phone::Said::Refused, "the audio service's microphone link is not built yet"}, s);
+// The phone's own mute (oFono's CallVolume.Muted): the presenter's, revisor's step 6
+PhoneAnswer PhonePlugin::handle_call(const PhoneMute& m, PhonePluginState& s) {
+    return answered(s.phone->mute(m.on), s);
 }
 
-PhoneAnswer PhonePlugin::handle_call(const PhoneSoundTo&, PhonePluginState& s) {
-    // Asked of ivx-audiod (the CALL role's route), never a card connected here: revisor's ruling (a). Not built yet there
-    return answered(phone::Result{phone::Said::Refused, "the audio service's CALL route is not built yet"}, s);
+// Where the call is heard: asked of the audio service (Route), which sets the phone's card; never a card connected here
+PhoneAnswer PhonePlugin::handle_call(const PhoneSoundTo& m, PhonePluginState& s) {
+    const phone::View v = s.phone->now();
+    if (m.sound != PHONE_SOUND_CAR && m.sound != PHONE_SOUND_HANDSET) return answered({phone::Said::Invalid, "the car or the phone"}, s);
+    if (v.calls != phone::Fn::Ready) return answered({phone::Said::Refused, "no phone is connected for calls"}, s);
+    if (m.session != v.session) return answered({phone::Said::Refused, "that was an earlier link of the phone"}, s);
+    if (!calling(v)) return answered({phone::Said::Refused, "there is no call"}, s);
+    follow(*this, s);   // the turn as the calls are now
+    const auto r = s.turn->sound(m.sound == PHONE_SOUND_CAR ? phone::Sound::Car : phone::Sound::Handset);
+    ++s.revision;
+    broadcast_events_phone_state(whole(s));
+    switch (r) {
+        case CallTurn::Routed::Ok: return answered({}, s);
+        case CallTurn::Routed::NoCard: return answered({phone::Said::Refused, "the phone's card is not there"}, s);
+        case CallTurn::Routed::Failed: return answered({phone::Said::Refused, "the audio graph did not do it"}, s);
+        case CallTurn::Routed::NoAnswer: return answered({phone::Said::Refused, "the audio service did not answer"}, s);
+        case CallTurn::Routed::Refused: break;
+    }
+    return answered({phone::Said::Refused, "the call's turn is not granted"}, s);
 }
 
 PhoneContacts PhonePlugin::handle_call(const PhoneContactsAsk& m, PhonePluginState& s) {

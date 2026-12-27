@@ -5,7 +5,7 @@ version: 0.1.0
 category: phone
 description: hands-free calls from the selected phone, its contacts and recent calls, in memory only
 targets: [ivx]
-needs: [ivx-view/2]
+needs: [ivx-view/2, audio-focus/1]
 view:
   title: Phone
   library: libPhoneView.so
@@ -16,3 +16,5 @@ view:
 system:
   folders: [run]           # tmpfs only (RuntimeDirectory=ivx-phone): a vCard lives there for the moment it is read
   memory_mb: 64
+  services:                # the call's sound: the image's part `phone` (WirePlumber's Bluetooth unit), asked by the node port (audiod/README.md)
+    - {name: phone, provided_by: image, audio: {role: Call}}
