@@ -44,6 +44,7 @@ Each daemon has `/org/ivx/test/Standin`, interface `org.ivx.test.Standin`: `Do(s
 | a hang-up by the far side | `{"far_hangup": {}}`: DisconnectReason `remote`, CallRemoved |
 | the modem gone during a call | `{"modem_gone": {}}`: ModemRemoved with NO CallRemoved (the presenter clears its calls); `calls_first: true` for oFono's tidy order |
 | the phone's own mute | `{"handset_mute": {"on": true}}`: CallVolume's PropertyChanged |
+| no mute from the hands-free driver | `CallVolume.SetProperty("Muted", …)` answers `org.ofono.Error.NotImplemented`, as oFono 2.19 does for every phone (`drivers/hfpmodem/call-volume.c`: `.mute = NULL`) |
 | a call the network drops | `{"far_hangup": {"reason": "network"}}`: DisconnectReason `network` (PHONE_ENDED_NETWORK) |
 | a Dial never answered | `{"dial_unanswered": {"dialled": true}}`: the next Dial gets no reply; the phone dialled (or not). Settled by asking the phone, GetCalls, never by dialling again (PHONE_ENDED_UNCONFIRMED) |
 | the sound in the car (CAR) | the audio agent (WirePlumber's in the image; a test plays it) Registers with codecs (CVSD mandatory, mSBC), then `HandsfreeAudioCard.Connect`: the agent's NewConnection gets the SCO link's socket and the codec |

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 namespace system_phone {
 namespace {
@@ -41,7 +42,7 @@ public:
             std::fprintf(stderr, "phone: the Call role was refused: reason %d\n", int(r.reply.reason));
             return {true, 0, CallTurn::State::None};
         }
-        return {true, r.reply.lease, state(r.reply.state)};
+        return {true, r.reply.lease, state(r.reply.state), r.reply.muted};
     }
     bool renew(uint64_t lease) override {
         if (!ref_) return false;
@@ -55,6 +56,20 @@ public:
         auto m = mine<FocusRelease>();
         m.lease = lease;
         rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+    }
+    CallTurn::Muted mute(bool on) override {
+        if (!reach()) return {};
+        auto m = mine<CallMuteAsk>();
+        put(m.service, Part);
+        put(m.role, Role);
+        m.on = on;
+        const auto r = rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+        if (r.tag != rt::CallTag::Reply || r.reply.reason == FOCUS(Reason, NO_ANSWER)) return {};
+        switch (r.reply.reason) {
+            case FOCUS(Reason, OK): return {CallTurn::Routed::Ok, r.reply.muted};
+            case FOCUS(Reason, AUDIO_FAILED): return {CallTurn::Routed::Failed, r.reply.muted};
+            default: return {CallTurn::Routed::Refused, r.reply.muted};
+        }
     }
     CallTurn::Routed route(phone::Sound to) override {
         if (!reach()) return CallTurn::Routed::NoAnswer;
@@ -169,7 +184,7 @@ PhoneState whole(const PhonePluginState& s) {
         o.sound = static_cast<PhoneSound>(s.turn ? s.turn->sound() : phone::Sound::Unset);
         o.phone_muted = v.phone_muted;
     }
-    m.muted = v.phone_muted;   // Mute sets it on the phone (oFono's CallVolume.Muted), and the phone's word is shown
+    m.muted = s.turn && s.turn->muted();   // the call's mute on the car's side: the audio service's word alone
     m.pairing = static_cast<PhonePairing>(v.pairing);
     put(m.code, v.code);
     m.parked = v.parked;
@@ -210,17 +225,20 @@ void PhonePlugin::init(PhonePluginState& s) {
 }
 
 
+// What the turn shows in the state: where the call is heard, and its mute
+static std::pair<phone::Sound, bool> shown(const PhonePluginState& s) { return {s.turn->sound(), s.turn->muted()}; }
+
 void PhonePlugin::handle_info(const char* info, PhonePluginState& s) {
     const std::string i = info;
     if (i == "turn") s.ticking = false;
-    if (i == "down:ivx_audiod") {   // the audio service went away: whoever comes next knows no lease of ours
-        static_cast<AudioPort&>(*s.audio).gone();
-        s.turn->gone();
-    }
     if (i == "state" || i == "turn" || i == "down:ivx_audiod") {
-        const auto before = s.turn->sound();
+        const auto before = shown(s);
+        if (i == "down:ivx_audiod") {   // the audio service went away: whoever comes next knows no lease of ours
+            static_cast<AudioPort&>(*s.audio).gone();
+            s.turn->gone();
+        }
         follow(*this, s);
-        if (i != "state" && s.turn->sound() == before) return;   // nothing shown changed
+        if (i != "state" && shown(s) == before) return;   // nothing shown changed
         ++s.revision;
         broadcast_events_phone_state(whole(s));
         return;
@@ -229,13 +247,13 @@ void PhonePlugin::handle_info(const char* info, PhonePluginState& s) {
 }
 
 void PhonePlugin::handle_cast(const FocusDecision& m, PhonePluginState& s) {
-    const auto before = s.turn->sound();
+    const auto before = shown(s);
     s.turn->decided(m.lease, AudioPort::state(m.state));
-    if (s.turn->sound() != before) {
+    follow(*this, s);
+    if (shown(s) != before) {
         ++s.revision;
         broadcast_events_phone_state(whole(s));
     }
-    follow(*this, s);
 }
 
 PhoneState PhonePlugin::handle_call(const PhoneNow&, PhonePluginState& s) { return whole(s); }
@@ -269,9 +287,23 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneTones& m, PhonePluginState& s) {
     return answered(s.phone->tones(m.session, m.call, m.digits), s);
 }
 
-// The phone's own mute (oFono's CallVolume.Muted): the presenter's, revisor's step 6
+// The call's mute, on the car's side: asked of the audio service (Mute), as oFono's hands-free driver has none (revisor's
+// ruling, step 6). `muted` changes only by the service's answer.
 PhoneAnswer PhonePlugin::handle_call(const PhoneMute& m, PhonePluginState& s) {
-    return answered(s.phone->mute(m.on), s);
+    const phone::View v = s.phone->now();
+    if (v.calls != phone::Fn::Ready) return answered({phone::Said::Refused, "no phone is connected for calls"}, s);
+    if (!calling(v)) return answered({phone::Said::Refused, "there is no call to mute"}, s);
+    follow(*this, s);   // the turn as the calls are now
+    const auto r = s.turn->mute(m.on);
+    ++s.revision;
+    broadcast_events_phone_state(whole(s));
+    switch (r) {
+        case CallTurn::Routed::Ok: return answered({}, s);
+        case CallTurn::Routed::Failed: return answered({phone::Said::Refused, "the audio graph did not do it"}, s);
+        case CallTurn::Routed::NoAnswer: return answered({phone::Said::Refused, "the audio service did not answer"}, s);
+        default: break;
+    }
+    return answered({phone::Said::Refused, "the call's turn is not granted"}, s);
 }
 
 // Where the call is heard: asked of the audio service (Route), which sets the phone's card; never a card connected here

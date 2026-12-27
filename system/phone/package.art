@@ -73,7 +73,7 @@ message PhoneState {
     int32 battery                           // 0 to 5; -1 not given
     string carrier [max_size:32]            // the network's name ("operator" is a C++ keyword: nanopb's field would not compile)
     repeated PhoneCall active [max_count:3]
-    bool muted                              // the call's microphone muted: oFono's CallVolume.Muted, which Mute sets (revisor, step 6)
+    bool muted                              // the call muted on the car's side: ivx-audiod's word (its Mute; oFono's hands-free driver has none)
     PhonePairing pairing
     string code [max_size:8]                // the six digits while CONFIRM
     bool parked                             // as the car reports it; pairing opens only parked

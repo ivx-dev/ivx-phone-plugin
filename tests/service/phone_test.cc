@@ -979,23 +979,57 @@ static void sound_to_by_the_audio_service() {
     CHECK(!a.wait_for("route ", after, 300));
 }
 
-// Step 6: Mute is the phone's own (oFono's CallVolume.Muted), set there, and shown as the phone says it; no call: refused
-static void mute_on_the_phone() {
+// Step 6: Mute is the audio service's, on the car's side (oFono's hands-free driver has none: the stand-in answers
+// CallVolume.Muted with NotImplemented, as it does); `muted` is the service's word; no call: refused, nothing asked
+static void mute_on_the_car_side() {
     Rig r;
+    Audio a(r.dir);
     r.up();
     const uint32_t s = r.phone_connected();
     PhoneMute m{};
     m.on = true;
+    const size_t start = a.seen.size();
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
-    CHECK(r.called("SetProperty", "Muted") == 0);
-    answered_call(r, s);
-    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
-    CHECK(r.until([](const PhoneState& st) { return st.muted; }));
-    CHECK(r.called("SetProperty", "Muted") == 1);
+    const uint32_t id = answered_call(r, s);
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000"));
+    CHECK(!a.wait_for("callmute on", start, 200));
+    const auto muted = r.ask<PhoneAnswer>(m);
+    CHECK(muted.reason == PLUGIN_OK && muted.state.muted);
+    CHECK(a.wait_for("callmute on\n", start, 3000));
+    CHECK(r.now().muted);
     m.on = false;
+    const size_t from = a.seen.size();
+    const auto off = r.ask<PhoneAnswer>(m);
+    CHECK(off.reason == PLUGIN_OK && !off.state.muted);
+    CHECK(a.wait_for("callmute off\n", from, 3000));
+    m.on = true;
     CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    CHECK(r.called("SetProperty", "Muted") == 0);   // never asked of oFono
+    // The call ends: the mute ends with its turn, and is no longer shown
+    const size_t end = a.seen.size();
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
     CHECK(r.until([](const PhoneState& st) { return !st.muted; }));
-    CHECK(r.called("SetProperty", "Muted") == 2);
+    CHECK(a.wait_for("callmute off\n", end, 3000));
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_REFUSED);
+}
+
+// Step 6: the audio service restarted during a muted call: the turn taken again, and the driver's mute said again at once
+static void mute_said_again_after_a_restart() {
+    Rig r;
+    Audio a(r.dir);
+    r.up();
+    answered_call(r, r.phone_connected());
+    a.tell("play wireplumber@bluetooth.service");
+    CHECK(a.heard("1.0000"));
+    PhoneMute m{};
+    m.on = true;
+    CHECK(r.ask<PhoneAnswer>(m).reason == PLUGIN_OK);
+    a.end();
+    CHECK(r.until([](const PhoneState& st) { return !st.muted; }));   // no service: its word is gone
+    a.start();                    // a new service, which prints "callmute off" at its start
+    CHECK(a.wait_for("callmute on\n", 0, 8000));
+    CHECK(r.until([](const PhoneState& st) { return st.muted; }, 3000));
 }
 
 // Step 6: the audio service restarted during a call: it knows no lease of ours, and the call takes its turn again
@@ -1072,7 +1106,8 @@ int main(int argc, char** argv) {
         {"call_takes_the_call_role", call_takes_the_call_role},
         {"dialling_takes_the_call_role", dialling_takes_the_call_role},
         {"sound_to_by_the_audio_service", sound_to_by_the_audio_service},
-        {"mute_on_the_phone", mute_on_the_phone},
+        {"mute_on_the_car_side", mute_on_the_car_side},
+        {"mute_said_again_after_a_restart", mute_said_again_after_a_restart},
         {"audio_service_restarted", audio_service_restarted},
     };
     const char* only = argc > 3 ? argv[3] : std::getenv("PHONE_CASE");

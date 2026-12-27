@@ -1,6 +1,7 @@
 // The Call role's turn alone (apps/PhonePlugin/impl/CallTurn), with a port and a clock of the test's: call_turn_test [CASE]
 // (or PHONE_CASE=name). Revisor's step 6: the Call lease is taken while a call is in progress, renewed while it lasts and
-// given back when the calls have ended; Route only while the turn is granted. Apache-2.0.
+// given back when the calls have ended; Route and Mute only while the turn is granted; the driver's mute said again when
+// the turn is taken again (revisor, 27 December). Apache-2.0.
 #include "impl/CallTurn.hh"
 
 #include <cstdio>
@@ -26,17 +27,25 @@ struct Port : CallTurn::Port {
     CallTurn::Asked answer{true, 7, State::Waiting};   // as the service answers a request: pending, then a decision
     bool knows = true;                                 // renew: the service still knows the lease
     Routed routed = Routed::Ok;
+    Routed mutes = Routed::Ok;                         // how Mute is answered
+    bool service_muted = false;                        // the service's word
     std::vector<std::string> said;                     // what was asked of it, in order
     uint64_t next = 7;
     CallTurn::Asked request() override {
         said.push_back("request");
         auto a = answer;
+        a.muted = service_muted;
         if (a.reached && a.state != State::None) a.lease = next++;
         return a;
     }
     bool renew(uint64_t lease) override { said.push_back("renew " + std::to_string(lease)); return knows; }
     void release(uint64_t lease) override { said.push_back("release " + std::to_string(lease)); }
     Routed route(Sound to) override { said.push_back(to == Sound::Car ? "route car" : "route handset"); return routed; }
+    CallTurn::Muted mute(bool on) override {
+        said.push_back(on ? "mute on" : "mute off");
+        if (mutes == Routed::Ok) service_muted = on;
+        return {mutes, service_muted};
+    }
     int count(const std::string& what) const {
         int n = 0;
         for (const auto& s : said) n += s == what;
@@ -164,6 +173,108 @@ void route_only_while_granted() {
     CHECK(t.sound(Sound::Handset) == Routed::Refused && p.count("route handset") == 1);
 }
 
+// Mute only while the turn is granted; muted() is the service's word: a refused or failed Mute changes nothing here
+void mute_only_while_granted() {
+    Port p;
+    CallTurn t(p);
+    CHECK(t.mute(true) == Routed::Refused && p.said.empty() && !t.muted());   // no call
+    t.calls(true, at(0));
+    CHECK(t.mute(true) == Routed::Refused && p.count("mute on") == 0 && !t.muted());   // pending
+    t.decided(7, State::Granted);
+    CHECK(t.mute(true) == Routed::Ok && t.muted());
+    p.mutes = Routed::Failed;
+    CHECK(t.mute(false) == Routed::Failed && t.muted());   // still muted, as the service says
+    p.mutes = Routed::NoAnswer;
+    CHECK(t.mute(false) == Routed::NoAnswer && t.muted());
+    p.mutes = Routed::Ok;
+    CHECK(t.mute(false) == Routed::Ok && !t.muted());
+    t.decided(7, State::Waiting);   // suspended
+    CHECK(t.mute(true) == Routed::Refused && p.count("mute on") == 1);
+}
+
+// The turn taken again during a call (revoked, lost, the service restarted): the driver's mute said again at once
+void mute_said_again_when_taken_again() {
+    Port p;
+    CallTurn t(p);
+    t.calls(true, at(0));
+    t.decided(7, State::Granted);
+    CHECK(t.mute(true) == Routed::Ok && t.muted());
+    t.decided(7, State::None);   // revoked: the service hears the call again
+    p.service_muted = false;
+    CHECK(!t.muted());
+    t.tick(at(1000));
+    t.decided(8, State::Granted);
+    CHECK(p.count("mute on") == 2 && t.muted());
+    t.gone();                    // the service went away; a new one answers the request at once
+    p.service_muted = false;
+    p.answer.state = State::Granted;
+    t.tick(at(2000));
+    CHECK(p.count("mute on") == 3 && t.muted());
+    p.knows = false;             // a lease that ran out, found at a renew
+    p.service_muted = false;
+    t.tick(at(13000));
+    CHECK(p.count("mute on") == 4 && t.muted());
+}
+
+// The service keeps a mute over its own restart until told: an unmuted driver says so when it is taken again
+void unmuted_said_after_a_restart() {
+    Port p;
+    CallTurn t(p);
+    t.calls(true, at(0));
+    t.decided(7, State::Granted);
+    CHECK(t.mute(true) == Routed::Ok);
+    CHECK(t.mute(false) == Routed::Ok && !t.muted());
+    t.gone();
+    p.service_muted = true;      // the restarted service still mutes the call
+    t.tick(at(1000));
+    CHECK(t.muted());            // the service's word, until it is told
+    t.decided(8, State::Granted);
+    CHECK(p.said.back() == "mute off" && !t.muted());
+    // Not muted anywhere: nothing said at a new grant
+    t.gone();
+    t.tick(at(2000));
+    const size_t before = p.said.size();
+    t.decided(9, State::Granted);
+    CHECK(p.said.size() == before);
+}
+
+// No answer to the mute said again: asked at each tick until the service answers
+void mute_owed_until_answered() {
+    Port p;
+    CallTurn t(p);
+    t.calls(true, at(0));
+    t.decided(7, State::Granted);
+    CHECK(t.mute(true) == Routed::Ok);
+    t.gone();
+    p.service_muted = false;
+    p.mutes = Routed::NoAnswer;
+    t.tick(at(1000));
+    t.decided(8, State::Granted);
+    CHECK(p.count("mute on") == 2 && !t.muted());
+    t.tick(at(2000));
+    CHECK(p.count("mute on") == 3);
+    p.mutes = Routed::Ok;
+    t.tick(at(3000));
+    CHECK(p.count("mute on") == 4 && t.muted());
+    t.tick(at(4000));
+    CHECK(p.count("mute on") == 4);
+}
+
+// The calls end: the mute is over with the turn, and the next call begins unmuted
+void next_call_not_muted() {
+    Port p;
+    CallTurn t(p);
+    t.calls(true, at(0));
+    t.decided(7, State::Granted);
+    CHECK(t.mute(true) == Routed::Ok && t.muted());
+    t.calls(false, at(1000));
+    p.service_muted = false;
+    CHECK(!t.muted() && p.count("release 7") == 1);
+    t.calls(true, at(2000));
+    t.decided(8, State::Granted);
+    CHECK(p.count("mute on") == 1 && p.count("mute off") == 0 && !t.muted());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -175,6 +286,11 @@ int main(int argc, char** argv) {
         {"lost_lease_asked_again", lost_lease_asked_again},
         {"old_decision_ignored", old_decision_ignored},
         {"route_only_while_granted", route_only_while_granted},
+        {"mute_only_while_granted", mute_only_while_granted},
+        {"mute_said_again_when_taken_again", mute_said_again_when_taken_again},
+        {"unmuted_said_after_a_restart", unmuted_said_after_a_restart},
+        {"mute_owed_until_answered", mute_owed_until_answered},
+        {"next_call_not_muted", next_call_not_muted},
     };
     const char* env = std::getenv("PHONE_CASE");
     const std::string only = argc > 1 ? argv[1] : env ? env : "";

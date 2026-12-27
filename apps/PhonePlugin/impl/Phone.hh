@@ -118,8 +118,6 @@ public:
     Result hold(uint32_t session, uint32_t call);
     Result swap(uint32_t session, uint32_t call);
     Result tones(uint32_t session, uint32_t call, const std::string& digits);
-    // The call's microphone: oFono's CallVolume.Muted, set on the phone; done when the phone says so (its PropertyChanged)
-    Result mute(bool on);
     ContactPage contacts(uint32_t session, const std::string& query, uint32_t from, uint32_t count);
     RecentPage recents(uint32_t session, uint32_t from, uint32_t count);
     Result pairing_open(uint32_t seconds);

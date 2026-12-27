@@ -50,7 +50,7 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | Android Auto's RFCOMM profile (4de17a00-…) registered with BlueZ only while a paired phone is selected and the Android Auto plugin listens on its hand-over socket (`aa_handoff`, its IVX_AA_BT_HANDOFF), unregistered when either goes; bonded phones only; a connection handed over only from the selected phone, as one SOCK_SEQPACKET message: the socket by SCM_RIGHTS, the phone's object path as text (its engine patch 0006) | spec step 4, WP01, revisor |
 | A call in progress (dialling, ringing at the far side, active, held) takes the `Call` role at ivx-audiod by its node port (`audio: {role: Call}` in plugin.yaml, the image's part `phone`, whose unit is WirePlumber's Bluetooth one): asked with GAIN, renewed every 10 s, given back as soon as the calls have ended; a ring alone takes nothing. Denied or unanswered: asked again in 5 s; a lost lease or a restarted service: asked again | revisor, step 6 |
 | SoundTo is ivx-audiod's `Route` (car or handset), only while the Call turn is granted; the state's `sound` is what the service last took (NONE: no phone's card). The presenter never calls `HandsfreeAudioCard.Connect` (oFono answers `NotAllowed` to anyone but WirePlumber, its audio agent) | revisor's ruling (a), step 6 |
-| Mute is the phone's own: oFono's `CallVolume.Muted`, set on the phone during a call; `muted` in the state is the phone's word | revisor, step 6 |
+| Mute is ivx-audiod's, on the car's side (`CallMuteAsk`), only while the Call turn is granted: oFono 2.19's hands-free driver has no mute, `CallVolume.Muted` answers NotImplemented. `muted` in the state is the service's word alone. The mute ends with the turn; the driver's mute is said again at once whenever the turn is taken again during the call (the service restarted, the turn revoked or run out), and an unmuted driver says so when the service still mutes. The next call begins unmuted | ivx-image's reading, revisor's ruling, step 6 |
 | An earlier link's session is refused | spec CON-02 |
 
 ## Cases (`tests/service/phone_test.cc`)
@@ -83,12 +83,14 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | `call_takes_the_call_role` | with ivx-audiod's fixture: a ring takes no turn; answered, the call's sound is heard (granted); hung up, not | |
 | `dialling_takes_the_call_role` | dialling and the far side's ring take the turn; the far side hangs up: given back | |
 | `sound_to_by_the_audio_service` | SoundTo routes by the service: no card NONE, car, handset; NONE asked is invalid; no card connected here; no call: refused, nothing routed | |
-| `mute_on_the_phone` | Mute sets CallVolume.Muted on the phone and shows the phone's word; no call: refused, nothing sent | |
+| `mute_on_the_car_side` | Mute on and off by the service (`callmute on`/`off`), shown as it answers; oFono never asked; the call ends: unmuted; no call: refused | |
+| `mute_said_again_after_a_restart` | the service restarted during a muted call: the turn taken again and the mute said again at once | |
 | `audio_service_restarted` | the service restarted during a call: the turn taken again | |
 
 `tests/service/call_turn_test.cc` checks the turn's rules alone, with a clock of its own: asked once per call, renewed
 every 10 s, given back at the end, a denied ask again after 5 s, a lost lease asked again at once, an old decision
-ignored, Route only while granted.
+ignored, Route and Mute only while granted, the driver's mute said again when the turn is taken again (also when the
+service still mutes and the driver does not), an unanswered mute asked again at each tick, the next call unmuted.
 
 Each case has a control in `tests/service/controls.py` (`turn.<case>`: call_turn_test's).
 

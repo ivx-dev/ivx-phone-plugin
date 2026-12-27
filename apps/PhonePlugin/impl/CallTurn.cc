@@ -8,6 +8,7 @@ void CallTurn::calls(bool in_progress, Clock::time_point now) {
     if (!wanted_) {   // the calls have ended: the turn is given back at once
         if (state_ != State::None && lease_) port_.release(lease_);
         forget();
+        mute_wanted_ = owed_ = false;   // the next call never begins muted
         return;
     }
     if (state_ == State::None) {
@@ -19,9 +20,12 @@ void CallTurn::calls(bool in_progress, Clock::time_point now) {
         }
         lease_ = a.lease;
         state_ = a.state;
+        muted_ = a.muted;
         renewed_ = now;
+        if (state_ == State::Granted) granted();
         return;
     }
+    if (owed_ && state_ == State::Granted) granted();   // not said yet: no answer the last time
     if (now - renewed_ < Renew) return;
     renewed_ = now;
     if (port_.renew(lease_)) return;
@@ -35,7 +39,31 @@ void CallTurn::decided(uint64_t lease, State state) {
         forget();
         return;
     }
+    const bool was = state_ == State::Granted;
     state_ = state;
+    if (state_ == State::Granted && !was) granted();
+}
+
+// Taken again (the service restarted, the turn revoked or run out): the driver's mute is said at once. The service keeps
+// a mute over its own restart until told, so an unmuted driver says so too when the service's word is muted.
+void CallTurn::granted() {
+    owed_ = mute_wanted_ || muted_;
+    if (!owed_) return;
+    const Muted m = port_.mute(mute_wanted_);
+    if (m.outcome != Routed::NoAnswer) muted_ = m.muted;
+    owed_ = m.outcome == Routed::NoAnswer;
+}
+
+CallTurn::Routed CallTurn::mute(bool on) {
+    if (state_ != State::Granted) return Routed::Refused;   // as Route: only while granted
+    const Muted m = port_.mute(on);
+    if (m.outcome == Routed::NoAnswer) return m.outcome;
+    muted_ = m.muted;
+    if (m.outcome == Routed::Ok) {
+        mute_wanted_ = on;
+        owed_ = false;
+    }
+    return m.outcome;
 }
 
 CallTurn::Routed CallTurn::sound(Sound to) {
