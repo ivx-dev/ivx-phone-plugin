@@ -292,9 +292,9 @@ struct Phone::Impl {
     }
     void settled(const char* dest, std::string path, const char* iface, const char* member,
                  std::function<int(sd_bus_message*)> append, std::function<void(const Reply&)> done, int tries = 20) {
-        bus->call(dest, path, iface, member, append, [=](const Reply& r) {
+        bus->call(dest, path, iface, member, append, [this, dest, path, iface, member, append, done, tries](const Reply& r) {
             if (settling(r) && tries > 1 && owned.count(dest)) {
-                bus->after(250, [=] { if (owned.count(dest)) settled(dest, path, iface, member, append, done, tries - 1); });
+                bus->after(250, [this, dest, path, iface, member, append, done, tries] { if (owned.count(dest)) settled(dest, path, iface, member, append, done, tries - 1); });
                 return;
             }
             done(r);
