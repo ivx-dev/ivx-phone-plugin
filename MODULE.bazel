@@ -8,12 +8,11 @@ bazel_dep(name = "rules_pkg", version = "1.1.0")
 bazel_dep(name = "rules_python", version = "1.7.0")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 
-# What all plugins share, the messages' generator. ivx-nav-plugin's pin: ivx-hmi from 9cb8def on has `google` as a
-# plain dependency, which no other repository can resolve (reported).
+# What all plugins share, and the messages' generator: the plugin interface that this one is built for.
 bazel_dep(name = "ivx_hmi", version = "0.0.0")
 git_override(
     module_name = "ivx_hmi",
-    commit = "e58a10403850be3811522433478a07a8151cf7fa",   # audiod: the Call role, its route and its mute (kept over a restart, a call born muted); the phone's part is WirePlumber's Bluetooth unit (step 6)
+    commit = "001466fc9a76bfb9b8f86421512ab9590fc61d7e",   # v0.1.0
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
 )
 
