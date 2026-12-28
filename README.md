@@ -36,6 +36,28 @@ of six moments (no phone, idle, a ring, a call, ended, contacts), in the test's 
 `IVX_HMI=<that tree> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
 every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10).
 
+## Nina's part
+
+`nina/` is what she reads: her tools, her prompt and her rules. Each tool is one operation of the model.
+
+| tool | operation | what it does |
+|---|---|---|
+| `phone_now` | `LineNow` | a phone or none, a ring, a call, signal and battery, what became of her last dial; no name and no number |
+| `phone_find` | `Find` | at most five matches with the kinds of their numbers; a number only when asked for |
+| `phone_call` | `CallTo` | dials once, and only on one contact by its whole name with one number that fits, or on a number said |
+| `phone_redial` | `Redial` | the last number called on this link, else the newest outgoing one of the phone's list; it does not say whose |
+
+The presenter matches, not her model: several contacts, a name said in part, or several numbers dial nothing, and come
+back as `why` and `matches` for her question. `chosen` says that the person has named one of several; it still has to be
+one whole name and one number. Not here: `phone_hang_up` (by the spec no tool: she does not listen during a call),
+`phone_answer` and `phone_decline` (they wait for `CallWord`).
+
+**Before this part goes into a car:** the presenter writes no name and no number to a log, but nina-car's port writes the
+request and the answer of each plugin's call into her own log (`plugin_read`, `plugin_call`). It has to hold them for this
+plugin first.
+
+After a change of `nina/rules` or of the model: ivx-hmi's `plugins/build-rules` and `nina-plugin-check`, as for its own plugins.
+
 ## Where the presenter's rules come from
 
 | rule | from |
@@ -52,6 +74,8 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | SoundTo is ivx-audiod's `Route` (car or handset), only while the Call turn is granted; the state's `sound` is what the service last took (NONE: no phone's card). The presenter never calls `HandsfreeAudioCard.Connect` (oFono answers `NotAllowed` to anyone but WirePlumber, its audio agent) | revisor's ruling (a), step 6 |
 | Mute is ivx-audiod's, on the car's side (`CallMuteAsk`), only while the Call turn is granted: oFono 2.19's hands-free driver has no mute, `CallVolume.Muted` answers NotImplemented. `muted` in the state is the service's word alone. The mute ends with the turn; the driver's mute is said again at once whenever the turn is taken again during the call (the service restarted, the turn revoked or run out), and an unmuted driver says so when the service still mutes. The next call begins unmuted | ivx-image's reading, revisor's ruling, step 6 |
 | An earlier link's session is refused | spec CON-02 |
+| Nina's call is dialled only on one whole match: more than one, or a weak one, is her question; at most five matches; a number only when asked for | spec v0.1 §3, v0.2 §8 |
+| Weak is any name but the contact's whole one; a contact with several numbers is asked about too; no call beside a ring or a held call; no network code (`*`, `#`) from her | the careful reading: the spec does not say |
 
 ## Cases (`tests/service/phone_test.cc`)
 
@@ -86,6 +110,15 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 | `mute_on_the_car_side` | Mute on and off by the service (`callmute on`/`off`), shown as it answers; oFono never asked; the call ends: unmuted; no call: refused | |
 | `mute_said_again_after_a_restart` | the service restarted during a muted call: the turn taken again and the mute said again at once | |
 | `audio_service_restarted` | the service restarted during a call: the turn taken again | |
+| `nina_now` | no phone, free, a ring; signal and battery | |
+| `nina_find` | at most five matches, labels alone, a number when asked for; an unknown name; an empty one gives nothing | |
+| `nina_calls_one_match` | one whole match dialled once; her dial asked, ringing, answered, over; refused beside a call and a ring | |
+| `nina_never_dials_a_doubt` | an unknown name, several, a part of a name, several numbers, a network code: Dial never sent | |
+| `nina_two_of_one_name` | two contacts of one name: asked, also once `chosen`; dialled by the number that tells them apart | |
+| `nina_no_phone_no_contacts` | no phone: refused; contacts refused: no name found, a number said is called | |
+| `nina_dial_fails` | refused, lost with the network, never confirmed; never dialled again | |
+| `nina_redial`, `nina_redial_nothing_before` | the newest outgoing call, then this link's last, by a hand too; a missed call is none | |
+| `nina_writes_no_name` | the presenter's output has no name and no number | |
 
 `tests/service/call_turn_test.cc` checks the turn's rules alone, with a clock of its own: asked once per call, renewed
 every 10 s, given back at the end, a denied ask again after 5 s, a lost lease asked again at once, an old decision

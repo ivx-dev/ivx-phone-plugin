@@ -57,6 +57,46 @@ enum PhonePairing {
     PhonePairing_PHONE_PAIRING_FAILED = 5;
 }
 
+enum PhoneLine {
+    PhoneLine_PHONE_LINE_UNSET = 0;
+    PhoneLine_PHONE_LINE_NO_PHONE = 1;
+    PhoneLine_PHONE_LINE_FREE = 2;
+    PhoneLine_PHONE_LINE_RINGS = 3;
+    PhoneLine_PHONE_LINE_DIALS = 4;
+    PhoneLine_PHONE_LINE_CALL = 5;
+}
+
+enum PhoneDialled {
+    PhoneDialled_PHONE_DIALLED_UNSET = 0;
+    PhoneDialled_PHONE_DIALLED_NONE = 1;
+    PhoneDialled_PHONE_DIALLED_ASKED = 2;
+    PhoneDialled_PHONE_DIALLED_RINGS = 3;
+    PhoneDialled_PHONE_DIALLED_ANSWERED = 4;
+    PhoneDialled_PHONE_DIALLED_OVER = 5;
+    PhoneDialled_PHONE_DIALLED_ENDED_HERE = 6;
+    PhoneDialled_PHONE_DIALLED_ENDED_THERE = 7;
+    PhoneDialled_PHONE_DIALLED_NO_NETWORK = 8;
+    PhoneDialled_PHONE_DIALLED_LINK_LOST = 9;
+    PhoneDialled_PHONE_DIALLED_REFUSED = 10;
+    PhoneDialled_PHONE_DIALLED_UNCONFIRMED = 11;
+}
+
+enum PhoneWhy {
+    PhoneWhy_PHONE_WHY_UNSET = 0;
+    PhoneWhy_PHONE_WHY_NO_PHONE = 1;
+    PhoneWhy_PHONE_WHY_CALL_STANDS = 2;
+    PhoneWhy_PHONE_WHY_NO_CONTACTS = 3;
+    PhoneWhy_PHONE_WHY_NO_SUCH_NAME = 4;
+    PhoneWhy_PHONE_WHY_SEVERAL = 5;
+    PhoneWhy_PHONE_WHY_WEAK = 6;
+    PhoneWhy_PHONE_WHY_WHICH_NUMBER = 7;
+    PhoneWhy_PHONE_WHY_NOT_A_NUMBER = 8;
+    PhoneWhy_PHONE_WHY_NOT_SAID = 9;
+    PhoneWhy_PHONE_WHY_NOTHING_BEFORE = 10;
+    PhoneWhy_PHONE_WHY_PHONE_SAID_NO = 11;
+    PhoneWhy_PHONE_WHY_NO_ANSWER = 12;
+}
+
 message PhoneDevice {
     string device = 1;
     string label = 2;
@@ -229,5 +269,56 @@ message PhoneProfileAnswer {
 message PhoneAnswer {
     system_ivx_plugin.PluginReason reason = 1;
     PhoneState state = 2;
+}
+
+message PhoneLineNow {
+    // empty body
+}
+
+message PhoneLineState {
+    system_ivx_plugin.PluginStamp stamp = 1;
+    PhoneLine line = 2;
+    PhoneFunction contacts = 3;
+    PhoneFunction history = 4;
+    int32 signal = 5;
+    int32 battery = 6;
+    PhoneDialled dialled = 7;
+}
+
+message PhoneMatch {
+    string name = 1;
+    repeated PhoneNumber numbers = 2;
+}
+
+message PhoneFind {
+    string name = 1;
+    bool with_numbers = 2;
+}
+
+message PhoneFound {
+    system_ivx_plugin.PluginReason reason = 1;
+    PhoneWhy why = 2;
+    uint32 total = 3;
+    repeated PhoneMatch matches = 4;
+}
+
+message PhoneCallTo {
+    string name = 1;
+    string label = 2;
+    string number = 3;
+    bool chosen = 4;
+}
+
+message PhoneRedial {
+    // empty body
+}
+
+message PhoneCalled {
+    system_ivx_plugin.PluginReason reason = 1;
+    PhoneWhy why = 2;
+    string name = 3;
+    string label = 4;
+    uint32 total = 5;
+    repeated PhoneMatch matches = 6;
 }
 

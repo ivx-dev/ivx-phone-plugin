@@ -52,6 +52,11 @@ enum class CallState : int { Unset = 0, Incoming = 1, Waiting = 2, Dialling = 3,
 enum class Ended : int { Unset = 0, Local = 1, Remote = 2, Network = 3, Link = 4, Unconfirmed = 5, Refused = 6 };
 enum class Pairing : int { Unset = 0, Closed = 1, Open = 2, Confirm = 3, Done = 4, Failed = 5 };
 
+enum class Dialled : int { Unset = 0, None = 1, Asked = 2, Rings = 3, Answered = 4, Over = 5, EndedHere = 6, EndedThere = 7,
+                           NoNetwork = 8, LinkLost = 9, Refused = 10, Unconfirmed = 11 };
+enum class Why : int { Unset = 0, NoPhone = 1, CallStands = 2, NoContacts = 3, NoSuchName = 4, Several = 5, Weak = 6,
+                       WhichNumber = 7, NotANumber = 8, NotSaid = 9, NothingBefore = 10, PhoneSaidNo = 11, NoAnswer = 12 };
+
 struct Call {
     uint32_t id = 0;
     std::string path;             // oFono's; empty while our Dial is unanswered
@@ -82,6 +87,7 @@ struct View {
     int signal = -1, battery = -1;
     std::string op;
     std::vector<Call> active;
+    Dialled dialled = Dialled::None;   // what became of the last call Nina dialled
     bool phone_muted = false;
     Pairing pairing = Pairing::Closed;
     std::string code;
@@ -94,6 +100,10 @@ struct Result { Said said = Said::Ok; std::string why; };
 struct ContactPage { Said said = Said::Ok; uint32_t total = 0; std::vector<Contact> rows; };
 struct RecentRow { bool out = false, missed = false; std::string number, name; uint32_t ago_s = 0; };
 struct RecentPage { Said said = Said::Ok; uint32_t total = 0; std::vector<RecentRow> rows; };
+
+// Nina's: what a name matches, and whom she called. At most five matches; a match's numbers are empty unless asked for.
+struct Matches { Said said = Said::Refused; Why why = Why::Unset; uint32_t total = 0; std::vector<Contact> rows; };
+struct Called { Matches not_dialled; std::string name, label; };
 
 struct Config {
     std::string bus = "system";
@@ -120,6 +130,11 @@ public:
     Result tones(uint32_t session, uint32_t call, const std::string& digits);
     ContactPage contacts(uint32_t session, const std::string& query, uint32_t from, uint32_t count);
     RecentPage recents(uint32_t session, uint32_t from, uint32_t count);
+    // Nina's deeds: a name is matched here. Dialled only on one contact by its whole name and one number of it; every
+    // other match is given back for her question, and nothing is dialled. chosen: the person has said which of several.
+    Matches find(const std::string& name, bool with_numbers);
+    Called call_to(const std::string& name, const std::string& label, const std::string& number, bool chosen);
+    Called redial();
     Result pairing_open(uint32_t seconds);
     Result pairing_confirm(const std::string& device, bool yes);
     Result select(const std::string& device);
@@ -135,6 +150,8 @@ private:
     std::unique_ptr<Impl> d;
     std::optional<Result> dial_now(uint32_t session, const std::string& number, const std::string& contact,
                                    std::function<void(Result)> answer);
+    std::optional<Result> dial_to(const std::string& to, const std::string& name, bool ninas, std::function<void(Result)> answer);
+    void dial_for_nina(const std::string& to, const std::string& name, const std::string& label, std::function<void(Called)> answer);
 };
 
 }  // namespace phone

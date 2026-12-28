@@ -1,0 +1,51 @@
+form: 2   # of nina/, as the specification of her plugins counts them (8.11); an older Nina says that she is too old
+# Nina's tools of the phone (IVX-IMP-003 v0.1 section 3, v0.2 section 8): each is one operation of
+# system.phone.PhoneControl, named by its two messages. Her state (PhoneLineState) has no name and no number in it.
+# Not here: phone_hang_up (she does not listen during a call); phone_answer and phone_decline (they wait for CallWord).
+state: {request: PhoneLineNow, reply: PhoneLineState}   # what she reads after Attach and after PluginChanged
+tools:
+  - name: phone_now
+    request: PhoneLineNow
+    reply: PhoneLineState
+    description: >-
+      Whether a phone is connected for calls, whether somebody calls or a call is on, the phone's signal and battery
+      (0 to 5, -1 not known), whether its contacts can be read, and what became of the last call that you dialled.
+      It names nobody.
+    deadline_ms: 1000
+  - name: phone_find
+    request: PhoneFind
+    reply: PhoneFound
+    description: >-
+      Look somebody up in the phone's contacts, by a name or a part of it: at most five matches, each with the kinds of
+      number it has (mobile, home, work, other), and `total`, how many there are. It calls nobody.
+    fields:
+      name: {required: true, description: "the name, or the part of it, that the person said"}
+      with_numbers: {description: "true only when the person asked for the number itself"}
+    deadline_ms: 1000
+  - name: phone_call
+    request: PhoneCallTo
+    reply: PhoneCalled
+    description: >-
+      Call one contact by its whole name, or a number that the person said. It dials once, and only when one contact and
+      one number of it fit; otherwise it dials nothing and `matches` has what to ask the person. The answer says that it
+      is dialled, not that anybody answers.
+    fields:
+      name: {description: "the contact's name, as the person said it or as they chose it from `matches`"}
+      label: {description: "mobile, home, work or other, when the person said which number"}
+      number: {description: "a number that the person said themselves, digit by digit; never one that you know or guess"}
+      chosen: {description: "true only when you asked which of several was meant and the person named this one"}
+    deadline_ms: 3000                           # the phone's first word on the dial comes within 2 s, or later in the state
+    sent: &dialled                              # the answer is not the end of it: the state is
+      while: {dialled: [PhoneDialled_PHONE_DIALLED_ASKED]}
+      ok: {dialled: [PhoneDialled_PHONE_DIALLED_RINGS, PhoneDialled_PHONE_DIALLED_ANSWERED, PhoneDialled_PHONE_DIALLED_OVER]}
+      unknown: {dialled: [PhoneDialled_PHONE_DIALLED_UNCONFIRMED, PhoneDialled_PHONE_DIALLED_NONE]}
+      overtaken: {dialled: [PhoneDialled_PHONE_DIALLED_ENDED_HERE]}
+      within_ms: 40000                          # an unanswered dial is settled by asking the phone after 30 s
+      say: dialled                              # set: she says aloud, once, that it did not come about
+  - name: phone_redial
+    request: PhoneRedial
+    reply: PhoneCalled
+    description: >-
+      Call the last number called again. Only when the person asks for that. It does not say whose number it is.
+    deadline_ms: 3000
+    sent: *dialled

@@ -65,6 +65,13 @@ using PhoneForgetAsk = system_phone_PhoneForgetAsk;
 using PhoneCar = system_phone_PhoneCar;
 using PhoneProfileAsk = system_phone_PhoneProfileAsk;
 using PhoneProfileAnswer = system_phone_PhoneProfileAnswer;
+using PhoneLineNow = system_phone_PhoneLineNow;
+using PhoneLineState = system_phone_PhoneLineState;
+using PhoneFind = system_phone_PhoneFind;
+using PhoneFound = system_phone_PhoneFound;
+using PhoneCallTo = system_phone_PhoneCallTo;
+using PhoneCalled = system_phone_PhoneCalled;
+using PhoneRedial = system_phone_PhoneRedial;
 
 
 

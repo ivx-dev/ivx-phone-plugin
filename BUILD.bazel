@@ -2,9 +2,10 @@ load("@ivx_hmi//bazel:plugin.bzl", "plugin_folder")
 
 exports_files(["config/phone.json", "plugin.yaml"])
 
-# phone.tar: the folder as it is installed. Without `nina` in it Nina does not take the plugin.
+# phone.tar: the folder as it is installed, with what Nina reads of it (nina/).
 plugin_folder(
     name = "phone",
+    nina = glob(["nina/**"]),
     package = "phone",
     plugin = "phone",
     protos = [

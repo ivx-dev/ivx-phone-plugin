@@ -1,0 +1,6 @@
+display: the phone
+line: "phone: calls from the person's own phone"
+voice: line
+program: phone.llp
+clock: {beats: 1}
+world: {in: [], out: [cmd, line]}

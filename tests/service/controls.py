@@ -163,6 +163,31 @@ CONTROLS = [
     ('turn.next_call_not_muted', 'CallTurn.cc',
      '        mute_wanted_ = owed_ = false;   // the next call never begins muted', '        owed_ = false;',
      "the driver's mute carried into the next call"),
+    # Nina's part (nina/)
+    ('nina_now', 'PhonePlugin_handlers.cc', 'out = PHONE_LINE_RINGS;', 'out = PHONE_LINE_FREE;', 'a ring is told as a free line'),
+    ('nina_find', 'Phone.cc', 'if (!with_numbers) for (auto& n : out.rows.back().numbers) n.number.clear();', '(void)with_numbers;',
+     'numbers are given unasked'),
+    ('nina_calls_one_match', 'Phone.cc',
+     'for (const auto& [id, c] : x.calls) if (standing(c.state)) return answer(not_dialled(Said::Refused, Why::CallStands));\n        if (name.empty())',
+     'if (name.empty())', 'she dials beside a call'),
+    ('nina_never_dials_a_doubt', 'Phone.cc',
+     'if (hits.size() > 1 && !(chosen && !whole.empty())) return answer(not_dialled(given(Said::Refused, Why::Several, hits, false)));\n'
+     '        if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));',
+     'if (whole.empty()) whole.push_back(hits.front());', 'the first of several matches is dialled'),
+    ('nina_never_dials_a_doubt', 'Phone.cc',
+     'if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));',
+     'if (whole.empty()) whole = hits;', 'a part of a name is dialled'),
+    ('nina_two_of_one_name', 'Phone.cc', 'if (fits != 1)', 'if (fits == 0)', 'one of two contacts of one name is dialled'),
+    ('nina_no_phone_no_contacts', 'Phone.cc', '        if (x.fn_contacts != Fn::Ready) return answer(not_dialled(Said::Refused, Why::NoContacts));\n', '',
+     'contacts that cannot be read are told as no such name'),
+    ('nina_dial_fails', 'Phone.cc', 'case Ended::Unconfirmed: dialled = Dialled::Unconfirmed; break;', '',
+     'an unconfirmed dial is told as ended by the other side'),
+    ('nina_redial', 'Phone.cc', '        x.last_out = to;\n', '', "this link's last call is forgotten"),
+    ('nina_redial_nothing_before', 'Phone.cc', 'if (r.kind == vcard::Kind::Out && (!last', 'if ((!last',
+     'a missed call is dialled as the last one'),
+    ('nina_writes_no_name', 'Phone.cc', '    if (auto now = dial_to(to, name, true, told)) told(*now);',
+     '    std::fprintf(stderr, "phone: dialling %s\\n", name.c_str());\n    if (auto now = dial_to(to, name, true, told)) told(*now);',
+     'the name is written to the log'),
 ]
 
 

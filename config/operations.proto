@@ -23,4 +23,8 @@ service PhoneControl {
     rpc Forget(PhoneForgetAsk) returns (PhoneAnswer);
     rpc Car(PhoneCar) returns (PhoneAnswer);
     rpc RegisterProfile(PhoneProfileAsk) returns (PhoneProfileAnswer);
+    rpc LineNow(PhoneLineNow) returns (PhoneLineState) { option idempotency_level = NO_SIDE_EFFECTS; }
+    rpc Find(PhoneFind) returns (PhoneFound) { option idempotency_level = NO_SIDE_EFFECTS; }
+    rpc CallTo(PhoneCallTo) returns (PhoneCalled);
+    rpc Redial(PhoneRedial) returns (PhoneCalled);
 }

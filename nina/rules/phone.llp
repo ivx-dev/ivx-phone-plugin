@@ -1,0 +1,25 @@
+catalog phone 1.
+provenance text "design: IVX-IMP-003 v0.1 section 3 (Nina's tools), v0.2 section 8 (ivx-phone-plugin)" "2026-12-27".
+layers (dyn).
+stages (serve).
+namespace phone produce (dyn).
+type verb {call redial}.
+type line_state {none free busy}.
+pred cmd(verb) : phone.
+pred line(line_state) : phone.           % a reading, exactly one, before each deed
+pred done(verb) : phone.
+pred refused(verb) : phone.
+stage serve {
+  %% It is dialled, once. Whom, the phone's contacts decide: a doubtful match is dialled by nobody.
+  call [dyn] : cmd(call) * $line(free) -o done(call).
+  %% No phone is connected.
+  call_none [dyn] : cmd(call) * $line(none) -o refused(call).
+  %% There is a call already.
+  call_busy [dyn] : cmd(call) * $line(busy) -o refused(call).
+  %% The last number is dialled again, once.
+  redial [dyn] : cmd(redial) * $line(free) -o done(redial).
+  %% No phone is connected.
+  redial_none [dyn] : cmd(redial) * $line(none) -o refused(redial).
+  %% There is a call already.
+  redial_busy [dyn] : cmd(redial) * $line(busy) -o refused(redial).
+}

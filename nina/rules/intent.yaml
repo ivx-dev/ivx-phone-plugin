@@ -1,0 +1,11 @@
+verbs:
+  - {verb: PHONE_CALL, meaning: "call a person (name, label, chosen) or a number (number)"}
+  - {verb: PHONE_REDIAL, meaning: "call the last number again"}
+slots:
+  name: string
+  label: string
+  number: string
+  chosen: string
+map:
+  - {verb: PHONE_CALL, atom: "cmd(call)", act: call}
+  - {verb: PHONE_REDIAL, atom: "cmd(redial)", act: redial}

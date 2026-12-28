@@ -135,6 +135,9 @@ struct Phone::Impl {
     uint32_t session = 0;
     std::map<uint32_t, Call> calls;            // by our id
     uint32_t next_call = 1;
+    uint32_t ninas_call = 0;                   // the last call Nina dialled, and what became of it
+    Dialled dialled = Dialled::None;
+    std::optional<std::string> last_out;       // the last number called on this link, here or on the phone; "": not told us
     bool phone_muted = false;
     int signal = -1, battery = -1;
     std::string op;
@@ -394,6 +397,7 @@ struct Phone::Impl {
                 c->name = v.s();
             } else if (name == "LineIdentification" && !v.s().empty()) {
                 c->number = v.s();
+                if (c->out && last_out && last_out->empty()) last_out = c->number;
             }
             tell();
         });
@@ -678,6 +682,7 @@ struct Phone::Impl {
         // The link changed: what was standing on the old one ended with it
         for (auto& [id, c] : calls) if (standing(c.state)) end(c, Ended::Link);
         modem = found;
+        last_out.reset();
         phone_muted = false;
         signal = battery = -1;
         op.clear();
@@ -749,6 +754,8 @@ struct Phone::Impl {
         c.number = get("LineIdentification");
         c.name = get("Name").empty() ? name_for(c.number) : get("Name");
         c.state = CallState::Unset;
+        if (c.out) last_out = c.number;
+        else if (!ringing(s)) last_out = "";   // it stood before this link: who called whom is not told
         auto& in = calls[c.id] = c;
         became(in, s);
     }
@@ -756,6 +763,21 @@ struct Phone::Impl {
     void became(Call& c, CallState s) {
         if (s == CallState::Active && !c.was_active) { c.was_active = true; c.active_at = std::chrono::steady_clock::now(); }
         c.state = s;
+        if (c.id == ninas_call && s == CallState::Alerting) dialled = Dialled::Rings;
+        if (c.id == ninas_call && s == CallState::Active) dialled = Dialled::Answered;
+    }
+
+    // Nina's call has ended: over when it rang or was answered, else why it never came to that
+    void ninas_ended(Ended why) {
+        if (dialled != Dialled::Asked) { dialled = Dialled::Over; return; }
+        switch (why) {
+            case Ended::Local: dialled = Dialled::EndedHere; break;
+            case Ended::Network: dialled = Dialled::NoNetwork; break;
+            case Ended::Link: dialled = Dialled::LinkLost; break;
+            case Ended::Refused: dialled = Dialled::Refused; break;
+            case Ended::Unconfirmed: dialled = Dialled::Unconfirmed; break;
+            default: dialled = Dialled::EndedThere; break;
+        }
     }
 
     void end(Call& c, Ended why) {
@@ -768,6 +790,7 @@ struct Phone::Impl {
         }
         c.state = CallState::Ended;
         c.ended = why;
+        if (c.id == ninas_call) ninas_ended(why);
         const uint32_t id = c.id;
         bus->after(kEndedShownMs, [this, id] { if (calls.erase(id)) tell(); });
     }
@@ -999,6 +1022,7 @@ struct Phone::Impl {
         v.battery = modem.empty() ? -1 : battery;
         v.op = op;
         for (const auto& [id, c] : calls) v.active.push_back(c);
+        v.dialled = dialled;
         v.phone_muted = phone_muted;
         v.pairing = pairing;
         v.code = code;
@@ -1098,6 +1122,14 @@ std::optional<Result> Phone::dial_now(uint32_t session, const std::string& numbe
             to = it->numbers.front().number;
             name = it->name;
         }
+        return dial_to(to, name, false, std::move(answer));
+    }
+}
+
+// The one place that dials: for the view (dial_now) and for Nina (dial_for_nina), once each.
+std::optional<Result> Phone::dial_to(const std::string& to, const std::string& name, bool ninas, std::function<void(Result)> answer) {
+    {
+        auto& x = *d;
         if (to.find_first_not_of("+0123456789*#- ()") != std::string::npos) return Result{Said::Invalid, "not a number"};
         // Dialled once: while a dial stands, another is refused here, never sent
         for (const auto& [id, c] : x.calls)
@@ -1110,6 +1142,8 @@ std::optional<Result> Phone::dial_now(uint32_t session, const std::string& numbe
         c.number = to;
         c.name = name.empty() ? x.name_for(to) : name;
         x.calls[c.id] = c;
+        x.last_out = to;
+        if (ninas) { x.ninas_call = c.id; x.dialled = Dialled::Asked; }
         const uint32_t id = c.id;
         const std::string m = x.modem;
         const uint64_t waited = x.bus->after(kDialAnswerMs, [answer] { answer(Result{}); });
@@ -1164,6 +1198,139 @@ std::optional<Result> Phone::dial_now(uint32_t session, const std::string& numbe
         x.tell();
         return std::nullopt;
     }
+}
+
+namespace {
+constexpr size_t kMatches = 5;      // spec v0.1 section 3: at most five
+
+// A text as the model's field holds it (`size` bytes with its closing zero), cut between two characters: Nina's side takes
+// no broken UTF-8, and a long name that she gives back is still that name.
+std::string held(const std::string& s, size_t size) {
+    if (s.size() < size) return s;
+    size_t n = size - 1;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xc0) == 0x80) --n;
+    return s.substr(0, n);
+}
+std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+// One space between words, none around them
+std::string words(const std::string& s) {
+    std::istringstream in(s);
+    std::string out, w;
+    while (in >> w) out += (out.empty() ? "" : " ") + w;
+    return out;
+}
+std::string whole_name(const Contact& c) { return lower(words(held(c.name, 48))); }
+// The whole number, its writing left out: two numbers that differ in the country only are two
+std::string digits(const std::string& number) {
+    std::string out;
+    for (char c : number) if (std::isdigit(static_cast<unsigned char>(c)) || (c == '+' && out.empty())) out += c;
+    return out;
+}
+Matches given(Said said, Why why, const std::vector<const Contact*>& hits, bool with_numbers) {
+    Matches out;
+    out.said = said;
+    out.why = why;
+    out.total = uint32_t(hits.size());
+    for (const auto* c : hits) {
+        if (out.rows.size() == kMatches) break;
+        out.rows.push_back({"", held(c->name, 48), c->numbers});
+        if (!with_numbers) for (auto& n : out.rows.back().numbers) n.number.clear();
+    }
+    return out;
+}
+Called not_dialled(Matches m) { return Called{std::move(m), "", ""}; }
+Called not_dialled(Said said, Why why) { return not_dialled(given(said, why, {}, false)); }
+std::vector<const Contact*> named(const std::vector<Contact>& all, const std::string& name) {
+    std::vector<const Contact*> hits;
+    for (const auto& c : all) if (whole_name(c).find(name) != std::string::npos) hits.push_back(&c);
+    return hits;
+}
+}  // namespace
+
+Matches Phone::find(const std::string& name, bool with_numbers) {
+    return d->bus->ask<Matches>([this, name = lower(words(name)), with_numbers]() -> Matches {
+        auto& x = *d;
+        if (x.modem.empty()) return given(Said::Refused, Why::NoPhone, {}, false);
+        if (x.fn_contacts != Fn::Ready) return given(Said::Refused, Why::NoContacts, {}, false);
+        if (name.empty()) return given(Said::Invalid, Why::NotSaid, {}, false);   // never the book
+        const auto hits = named(x.contacts, name);
+        if (hits.empty()) return given(Said::NoSuch, Why::NoSuchName, {}, false);
+        return given(Said::Ok, Why::Unset, hits, with_numbers);
+    }, kAsk).value_or(given(Said::Refused, Why::NoAnswer, {}, false));
+}
+
+void Phone::dial_for_nina(const std::string& to, const std::string& name, const std::string& label, std::function<void(Called)> answer) {
+    const auto n = digits(to);
+    // A number and no code of the network's (*#): a forwarding set by a misheard word would be no call at all
+    if (to.find_first_not_of("+0123456789- ()") != std::string::npos || n.size() < 3) return answer(not_dialled(Said::Invalid, Why::NotANumber));
+    auto told = [answer, name, label](Result r) {
+        if (r.said != Said::Ok) return answer(not_dialled(r.said, Why::PhoneSaidNo));
+        Called out;
+        out.not_dialled.said = Said::Ok;
+        out.name = held(name, 48);
+        out.label = label;
+        answer(out);
+    };
+    if (auto now = dial_to(to, name, true, told)) told(*now);
+}
+
+Called Phone::call_to(const std::string& asked, const std::string& label, const std::string& number, bool chosen) {
+    return d->bus->ask_later<Called>([this, name = lower(words(asked)), label = lower(words(label)), number, chosen](std::function<void(Called)> answer) {
+        auto& x = *d;
+        if (x.modem.empty()) return answer(not_dialled(Said::Refused, Why::NoPhone));
+        for (const auto& [id, c] : x.calls) if (standing(c.state)) return answer(not_dialled(Said::Refused, Why::CallStands));
+        if (name.empty()) {
+            if (number.empty() || !label.empty()) return answer(not_dialled(Said::Invalid, Why::NotSaid));
+            return dial_for_nina(number, "", "", answer);
+        }
+        if (x.fn_contacts != Fn::Ready) return answer(not_dialled(Said::Refused, Why::NoContacts));
+        auto hits = named(x.contacts, name);
+        if (hits.empty()) return answer(not_dialled(Said::NoSuch, Why::NoSuchName));
+        std::vector<const Contact*> whole;
+        for (const auto* c : hits) if (whole_name(*c) == name) whole.push_back(c);
+        // A doubtful match is her question, never a call: several contacts, or one whose name was said in part
+        if (hits.size() > 1 && !(chosen && !whole.empty())) return answer(not_dialled(given(Said::Refused, Why::Several, hits, false)));
+        if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));
+        const vcard::Number* one = nullptr;
+        size_t fits = 0;
+        for (const auto* c : whole)
+            for (const auto& n : c->numbers) {
+                if (!label.empty() && lower(n.label) != label) continue;
+                if (!number.empty() && digits(n.number) != digits(number)) continue;
+                if (one && digits(one->number) == digits(n.number)) continue;   // the same number twice is one
+                one = &n;
+                ++fits;
+            }
+        if (fits != 1)
+            return answer(not_dialled(given(Said::Refused, whole.size() > 1 ? Why::Several : Why::WhichNumber, whole, false)));
+        dial_for_nina(one->number, whole.front()->name, one->label, answer);
+    }, kAsk).value_or(not_dialled(Said::Refused, Why::NoAnswer));
+}
+
+// The last number called: on this link, or else the newest outgoing one of the phone's own list. Whom is not said: her
+// sentences read nothing out of the call history unasked.
+Called Phone::redial() {
+    return d->bus->ask_later<Called>([this](std::function<void(Called)> answer) {
+        auto& x = *d;
+        if (x.modem.empty()) return answer(not_dialled(Said::Refused, Why::NoPhone));
+        for (const auto& [id, c] : x.calls) if (standing(c.state)) return answer(not_dialled(Said::Refused, Why::CallStands));
+        std::string to;
+        if (x.last_out) {
+            to = *x.last_out;   // empty: the phone called somebody and did not say whom, so an older number would be a wrong one
+        } else if (x.fn_history != Fn::Ready) {
+            return answer(not_dialled(Said::Refused, Why::NoContacts));
+        } else {
+            const vcard::Recent* last = nullptr;
+            for (const auto& r : x.recents)
+                if (r.kind == vcard::Kind::Out && (!last || r.when > last->when)) last = &r;
+            if (last) to = last->number;
+        }
+        if (to.empty()) return answer(not_dialled(Said::NoSuch, Why::NothingBefore));
+        dial_for_nina(to, "", "", answer);
+    }, kAsk).value_or(not_dialled(Said::Refused, Why::NoAnswer));
 }
 
 Result Phone::answer(uint32_t session, uint32_t call) {

@@ -34,3 +34,13 @@ system_phone.PhoneForgetAsk.device   max_size:24
 system_phone.PhoneProfileAsk.uuid   max_size:40
 system_phone.PhoneProfileAsk.role   max_size:16
 system_phone.PhoneProfileAnswer.handoff   max_size:96
+system_phone.PhoneMatch.name   max_size:48
+system_phone.PhoneMatch.numbers   max_count:4
+system_phone.PhoneFind.name   max_size:48
+system_phone.PhoneFound.matches   max_count:5
+system_phone.PhoneCallTo.name   max_size:48
+system_phone.PhoneCallTo.label   max_size:16
+system_phone.PhoneCallTo.number   max_size:32
+system_phone.PhoneCalled.name   max_size:48
+system_phone.PhoneCalled.label   max_size:16
+system_phone.PhoneCalled.matches   max_count:5

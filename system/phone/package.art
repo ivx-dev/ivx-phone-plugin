@@ -108,6 +108,70 @@ message PhoneProfileAsk { string uuid [max_size:40]  string role [max_size:16] }
 message PhoneProfileAnswer { PluginReason reason  string handoff [max_size:96] }   // the socket where the RFCOMM descriptor is handed over
 message PhoneAnswer { PluginReason reason  PhoneState state }
 
+// ---- Nina's part (IVX-IMP-003 v0.1 section 3, v0.2 section 8) ---------------------------------------------------------
+// Operations of her own, beside the view's: what the port reads after every change goes to her cloud model, so her state
+// has no name and no number in it, and a call by name is matched here, never by her model.
+enum PhoneLine {                    // whether a call can be made now
+    PHONE_LINE_UNSET = 0
+    PHONE_LINE_NO_PHONE = 1         // no phone is connected for calls
+    PHONE_LINE_FREE = 2
+    PHONE_LINE_RINGS = 3            // somebody calls
+    PHONE_LINE_DIALS = 4            // dialled, not answered yet
+    PHONE_LINE_CALL = 5             // a call is on, or held
+}
+enum PhoneDialled {                 // what became of the last call she dialled
+    PHONE_DIALLED_UNSET = 0
+    PHONE_DIALLED_NONE = 1
+    PHONE_DIALLED_ASKED = 2         // asked of the phone, nothing heard of it yet
+    PHONE_DIALLED_RINGS = 3         // it rings at the other side
+    PHONE_DIALLED_ANSWERED = 4
+    PHONE_DIALLED_OVER = 5          // it rang or was answered, and is over
+    PHONE_DIALLED_ENDED_HERE = 6    // a hand ended it before it rang
+    PHONE_DIALLED_ENDED_THERE = 7   // the other side ended it before it rang (engaged)
+    PHONE_DIALLED_NO_NETWORK = 8    // the network ended it
+    PHONE_DIALLED_LINK_LOST = 9     // the phone went away
+    PHONE_DIALLED_REFUSED = 10      // the phone refused the dial
+    PHONE_DIALLED_UNCONFIRMED = 11  // the phone never confirmed it: not known, and never dialled again
+}
+enum PhoneWhy {                     // why nothing was dialled, or nothing found
+    PHONE_WHY_UNSET = 0
+    PHONE_WHY_NO_PHONE = 1
+    PHONE_WHY_CALL_STANDS = 2       // one rings, is dialled, is on or is held
+    PHONE_WHY_NO_CONTACTS = 3       // its contacts (for redial: its recent calls) are not there: refused, not offered, failed or not read yet
+    PHONE_WHY_NO_SUCH_NAME = 4
+    PHONE_WHY_SEVERAL = 5           // more than one contact: `matches` has them
+    PHONE_WHY_WEAK = 6              // one contact, and the name said is not its whole name: `matches` has it
+    PHONE_WHY_WHICH_NUMBER = 7      // the contact has several numbers, or none like the one said: `matches` has their labels
+    PHONE_WHY_NOT_A_NUMBER = 8
+    PHONE_WHY_NOT_SAID = 9          // neither a name nor a number, or a label without a name
+    PHONE_WHY_NOTHING_BEFORE = 10   // no earlier call is known to dial again
+    PHONE_WHY_PHONE_SAID_NO = 11    // the phone refused the dial
+    PHONE_WHY_NO_ANSWER = 12        // the phone did not answer in time
+}
+message PhoneLineNow { }
+message PhoneLineState {            // no name and no number
+    PluginStamp stamp
+    PhoneLine line
+    PhoneFunction contacts
+    PhoneFunction history
+    int32 signal                    // 0 to 5; -1 not given
+    int32 battery                   // 0 to 5; -1 not given
+    PhoneDialled dialled
+}
+message PhoneMatch { string name [max_size:48]  repeated PhoneNumber numbers [max_count:4] }   // a number itself only when asked for
+message PhoneFind { string name [max_size:48]  bool with_numbers }
+message PhoneFound { PluginReason reason  PhoneWhy why  uint32 total  repeated PhoneMatch matches [max_count:5] }
+message PhoneCallTo { string name [max_size:48]  string label [max_size:16]  string number [max_size:32]  bool chosen }
+message PhoneRedial { }
+message PhoneCalled {               // whom, when it was dialled; `matches` when it was not, for her question
+    PluginReason reason
+    PhoneWhy why
+    string name [max_size:48]
+    string label [max_size:16]
+    uint32 total
+    repeated PhoneMatch matches [max_count:5]
+}
+
 interface senderReceiver PhoneEvents  { data PhoneState phone_state }
 interface clientServer   PhoneControl {
     operation Now(in request: PhoneNow) returns PhoneState                        // reads
@@ -128,6 +192,10 @@ interface clientServer   PhoneControl {
     operation Forget(in request: PhoneForgetAsk) returns PhoneAnswer               // the bond, and what memory held of it
     operation Car(in request: PhoneCar) returns PhoneAnswer                        // the car's state's stand-in
     operation RegisterProfile(in request: PhoneProfileAsk) returns PhoneProfileAnswer   // built when M5's wireless step begins
+    operation LineNow(in request: PhoneLineNow) returns PhoneLineState             // reads: Nina's state
+    operation Find(in request: PhoneFind) returns PhoneFound                       // reads, from memory: at most five matches
+    operation CallTo(in request: PhoneCallTo) returns PhoneCalled                  // dialled once, and only on one whole match
+    operation Redial(in request: PhoneRedial) returns PhoneCalled                  // the last number called
 }
 
 node atomic PhonePlugin {         // the presenter (the plugin convention names it <Cls>Plugin)

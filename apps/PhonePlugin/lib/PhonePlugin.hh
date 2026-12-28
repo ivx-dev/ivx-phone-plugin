@@ -65,6 +65,13 @@ using PhoneForgetAsk = system_phone_PhoneForgetAsk;
 using PhoneCar = system_phone_PhoneCar;
 using PhoneProfileAsk = system_phone_PhoneProfileAsk;
 using PhoneProfileAnswer = system_phone_PhoneProfileAnswer;
+using PhoneLineNow = system_phone_PhoneLineNow;
+using PhoneLineState = system_phone_PhoneLineState;
+using PhoneFind = system_phone_PhoneFind;
+using PhoneFound = system_phone_PhoneFound;
+using PhoneCallTo = system_phone_PhoneCallTo;
+using PhoneCalled = system_phone_PhoneCalled;
+using PhoneRedial = system_phone_PhoneRedial;
 using FocusRequest = system_ivxaudio_FocusRequest;
 using FocusAnswer = system_ivxaudio_FocusAnswer;
 using FocusRenew = system_ivxaudio_FocusRenew;
@@ -256,6 +263,18 @@ public:
                                             PhonePluginState& s);
 
     PhoneProfileAnswer handle_call(const PhoneProfileAsk& req,
+                                            PhonePluginState& s);
+
+    PhoneLineState handle_call(const PhoneLineNow& req,
+                                            PhonePluginState& s);
+
+    PhoneFound handle_call(const PhoneFind& req,
+                                            PhonePluginState& s);
+
+    PhoneCalled handle_call(const PhoneCallTo& req,
+                                            PhonePluginState& s);
+
+    PhoneCalled handle_call(const PhoneRedial& req,
                                             PhonePluginState& s);
 
 

@@ -57,6 +57,7 @@ cc_library(
         "-fPIC",
     ],
     deps = [
+        "//:model",
         "//apps/PhonePlugin/lib:phone_lib",
     ],
 )

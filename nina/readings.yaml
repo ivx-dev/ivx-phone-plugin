@@ -1,0 +1,3 @@
+# What the phone's rules read of its state before a call: whether one can be made now (rules/host.yaml names the atoms).
+PHONE_CALL: &line {field: line, atoms: {PhoneLine_PHONE_LINE_FREE: ["line(free)"], PhoneLine_PHONE_LINE_RINGS: ["line(busy)"], PhoneLine_PHONE_LINE_DIALS: ["line(busy)"], PhoneLine_PHONE_LINE_CALL: ["line(busy)"], "*": ["line(none)"]}}
+PHONE_REDIAL: *line

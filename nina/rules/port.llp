@@ -1,0 +1,11 @@
+catalog phone_port 1.
+include "ontology/port/terms.llp".
+% A call reaches a person and cannot be taken back: a deed of hers on a person, and only at a person's own word.
+type phone_verb < offered {phone_call phone_redial}.
+does(phone_call, tell, person).
+does(phone_redial, tell, person).
+persons(phone_call).
+persons(phone_redial).
+type phone_command < command {call redial}.
+runs(phone_call, call).
+runs(phone_redial, redial).

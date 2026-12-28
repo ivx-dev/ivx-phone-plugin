@@ -1,0 +1,38 @@
+{
+  "format": "metis-image/1",
+  "name": "phone",
+  "composition_key": null,
+  "toolchain": {
+    "metisc": "metisc",
+    "spec": [15, 16, 17]
+  },
+  "one_member": true,
+  "planner": null,
+  "director": null,
+  "members": [
+    {
+      "name": "phone",
+      "role": "package",
+      "bundle": "members/phone",
+      "bundle_key": "e81678e580da",
+      "wire_key": "73663d9cd02bc6efa37223a8efff15ac56e1306173a634558aeab537ca96f8a0",
+      "source_key": "b2716719ca01ebd60e98877540b29257d05dd9f6a0ea351e62a0de85be973bff",
+      "program": "phone.llp",
+      "extensions": [],
+      "host": null,
+      "clock": {
+        "beats": "1"
+      },
+      "display": "the phone",
+      "line": "phone: calls from the person's own phone",
+      "voice": "line"
+    }
+  ],
+  "ports": [],
+  "world": {
+    "out": [],
+    "in": []
+  },
+  "response": null,
+  "priority": []
+}

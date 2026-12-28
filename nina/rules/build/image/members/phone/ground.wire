@@ -1,0 +1,10 @@
+# metis ground-wire artifact — catalog phone v1; GENERATED, do not edit.
+N 1 0
+E 0 -1 1 call ; c cmd(call) 1 ; o done(call) 1 ; p line(free) 1
+E 0 -1 1 call_none ; c cmd(call) 1 ; o refused(call) 1 ; p line(none) 1
+E 0 -1 1 call_busy ; c cmd(call) 1 ; o refused(call) 1 ; p line(busy) 1
+E 0 -1 1 redial ; c cmd(redial) 1 ; o done(redial) 1 ; p line(free) 1
+E 0 -1 1 redial_none ; c cmd(redial) 1 ; o refused(redial) 1 ; p line(none) 1
+E 0 -1 1 redial_busy ; c cmd(redial) 1 ; o refused(redial) 1 ; p line(busy) 1
+I 
+S 0

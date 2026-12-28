@@ -1,0 +1,280 @@
+{
+ "format": "metis-sidecar/1",
+ "catalog": "phone",
+ "key": "73663d9cd02bc6efa37223a8efff15ac56e1306173a634558aeab537ca96f8a0",
+ "extensions": [],
+ "init": {},
+ "steps": 0,
+ "stages": [
+  "serve"
+ ],
+ "events": [
+  {
+   "i": 0,
+   "canon": 0,
+   "name": "call",
+   "rule": "call",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "It is dialled, once. Whom, the phone's contacts decide: a doubtful match is dialled by nobody."
+  },
+  {
+   "i": 1,
+   "canon": 2,
+   "name": "call_none",
+   "rule": "call_none",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "No phone is connected."
+  },
+  {
+   "i": 2,
+   "canon": 1,
+   "name": "call_busy",
+   "rule": "call_busy",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "There is a call already."
+  },
+  {
+   "i": 3,
+   "canon": 3,
+   "name": "redial",
+   "rule": "redial",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "The last number is dialled again, once."
+  },
+  {
+   "i": 4,
+   "canon": 5,
+   "name": "redial_none",
+   "rule": "redial_none",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "No phone is connected."
+  },
+  {
+   "i": 5,
+   "canon": 4,
+   "name": "redial_busy",
+   "rule": "redial_busy",
+   "kind": "clause",
+   "stage": "serve",
+   "line": "There is a call already."
+  }
+ ],
+ "cards": [
+  {
+   "name": "phone",
+   "text": "design: IVX-IMP-003 v0.1 section 3 (Nina's tools), v0.2 section 8 (ivx-phone-plugin)",
+   "relation": "served",
+   "moves": [],
+   "effects": [],
+   "slots": [
+    "verb",
+    "line_state"
+   ]
+  }
+ ],
+ "queries": [],
+ "script": [
+  {
+   "name": "phone",
+   "relation": "served",
+   "text": "design: IVX-IMP-003 v0.1 section 3 (Nina's tools), v0.2 section 8 (ivx-phone-plugin)",
+   "clauses": [
+    {
+     "name": "call",
+     "stage": "serve",
+     "doc": "It is dialled, once. Whom, the phone's contacts decide: a doubtful match is dialled by nobody.",
+     "premises": [
+      {
+       "atom": "cmd(call)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(free)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "done(call)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    },
+    {
+     "name": "call_none",
+     "stage": "serve",
+     "doc": "No phone is connected.",
+     "premises": [
+      {
+       "atom": "cmd(call)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(none)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "refused(call)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    },
+    {
+     "name": "call_busy",
+     "stage": "serve",
+     "doc": "There is a call already.",
+     "premises": [
+      {
+       "atom": "cmd(call)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(busy)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "refused(call)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    },
+    {
+     "name": "redial",
+     "stage": "serve",
+     "doc": "The last number is dialled again, once.",
+     "premises": [
+      {
+       "atom": "cmd(redial)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(free)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "done(redial)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    },
+    {
+     "name": "redial_none",
+     "stage": "serve",
+     "doc": "No phone is connected.",
+     "premises": [
+      {
+       "atom": "cmd(redial)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(none)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "refused(redial)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    },
+    {
+     "name": "redial_busy",
+     "stage": "serve",
+     "doc": "There is a call already.",
+     "premises": [
+      {
+       "atom": "cmd(redial)",
+       "n": 1,
+       "kept": false
+      },
+      {
+       "atom": "line(busy)",
+       "n": 1,
+       "kept": true
+      }
+     ],
+     "effects": [
+      {
+       "atom": "refused(redial)",
+       "n": 1,
+       "kept": false
+      }
+     ],
+     "target": null
+    }
+   ],
+   "atoms": [
+    {
+     "name": "cmd",
+     "doc": "",
+     "args": [
+      "verb"
+     ]
+    },
+    {
+     "name": "line",
+     "doc": "",
+     "args": [
+      "line_state"
+     ]
+    },
+    {
+     "name": "done",
+     "doc": "",
+     "args": [
+      "verb"
+     ]
+    },
+    {
+     "name": "refused",
+     "doc": "",
+     "args": [
+      "verb"
+     ]
+    }
+   ],
+   "missing": {
+    "clause_doc": [],
+    "atom_doc": [
+     "cmd",
+     "line",
+     "done",
+     "refused"
+    ]
+   }
+  }
+ ],
+ "ir": null
+}

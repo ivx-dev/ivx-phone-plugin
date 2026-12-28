@@ -5,6 +5,7 @@
 #include "lib/ivx_plugin_codecs.hh"
 #include "TimerService.hh"
 #include "ParamsConfig.hh"
+#include "model.h"
 
 #include <chrono>
 #include <cstdio>
@@ -219,7 +220,9 @@ void PhonePlugin::init(PhonePluginState& s) {
     // starts or stops answering: the stand-in's word goes then.
     s.watch = std::make_unique<ivx::CarWatch>([p = s.phone.get()](ivx::CarState now, bool heard) { p->car(heard && now == ivx::CarState::Parked, 0); });
     pg_watch<PhoneState>([this] { ::theia::runtime::post_info(*this, "listeners"); });
-    s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, ivx::plugin::Identity{tipc_instance(), "phone", s.start, "0.2.0", ""});
+    const ivx::plugin::Identity me{tipc_instance(), "phone", s.start, "0.2.0", ivx::plugin::Model};
+    s.attach = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Core, me);
+    s.nina = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Nina, me);
     s.audio = std::make_unique<AudioPort>(*this, s.start);
     s.turn = std::make_unique<CallTurn>(*s.audio);
 }
@@ -241,6 +244,7 @@ void PhonePlugin::handle_info(const char* info, PhonePluginState& s) {
         if (i != "state" && shown(s) == before) return;   // nothing shown changed
         ++s.revision;
         broadcast_events_phone_state(whole(s));
+        s.nina->changed(s.revision);
         return;
     }
     if (i == "listeners") broadcast_events_phone_state(whole(s));
@@ -253,6 +257,7 @@ void PhonePlugin::handle_cast(const FocusDecision& m, PhonePluginState& s) {
     if (shown(s) != before) {
         ++s.revision;
         broadcast_events_phone_state(whole(s));
+        s.nina->changed(s.revision);
     }
 }
 
@@ -297,6 +302,7 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneMute& m, PhonePluginState& s) {
     const auto r = s.turn->mute(m.on);
     ++s.revision;
     broadcast_events_phone_state(whole(s));
+    s.nina->changed(s.revision);
     switch (r) {
         case CallTurn::Routed::Ok: return answered({}, s);
         case CallTurn::Routed::Failed: return answered({phone::Said::Refused, "the audio graph did not do it"}, s);
@@ -317,6 +323,7 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneSoundTo& m, PhonePluginState& s)
     const auto r = s.turn->sound(m.sound == PHONE_SOUND_CAR ? phone::Sound::Car : phone::Sound::Handset);
     ++s.revision;
     broadcast_events_phone_state(whole(s));
+    s.nina->changed(s.revision);
     switch (r) {
         case CallTurn::Routed::Ok: return answered({}, s);
         case CallTurn::Routed::NoCard: return answered({phone::Said::Refused, "the phone's card is not there"}, s);
@@ -326,6 +333,71 @@ PhoneAnswer PhonePlugin::handle_call(const PhoneSoundTo& m, PhonePluginState& s)
     }
     return answered({phone::Said::Refused, "the call's turn is not granted"}, s);
 }
+
+// ---- Nina's part: nothing of what is asked or answered here is written to a log ----------------------------------------
+namespace {
+PhoneLine line(const phone::View& v) {
+    using C = phone::CallState;
+    if (v.calls != phone::Fn::Ready) return PHONE_LINE_NO_PHONE;
+    PhoneLine out = PHONE_LINE_FREE;
+    for (const auto& c : v.active) {   // of several, the one that stands longest in the way: a call, a dial, a ring
+        if (c.state == C::Active || c.state == C::Held) return PHONE_LINE_CALL;
+        if (c.state == C::Dialling || c.state == C::Alerting) out = PHONE_LINE_DIALS;
+        else if ((c.state == C::Incoming || c.state == C::Waiting) && out == PHONE_LINE_FREE) out = PHONE_LINE_RINGS;
+    }
+    return out;
+}
+template <class Reply> void matched(Reply& out, const phone::Matches& m) {
+    out.reason = reason(m.said);
+    out.why = static_cast<PhoneWhy>(m.why);
+    out.total = m.total;
+    for (const auto& c : m.rows) {
+        if (out.matches_count == sizeof out.matches / sizeof out.matches[0]) break;
+        auto& o = out.matches[out.matches_count++];
+        put(o.name, c.name);
+        for (const auto& n : c.numbers) {
+            if (o.numbers_count == sizeof o.numbers / sizeof o.numbers[0]) break;
+            auto& on = o.numbers[o.numbers_count++];
+            put(on.label, n.label);
+            put(on.number, n.number);
+        }
+    }
+}
+PhoneCalled called(const phone::Called& c) {
+    PhoneCalled out{};
+    matched(out, c.not_dialled);
+    put(out.name, c.name);
+    put(out.label, c.label);
+    return out;
+}
+}  // namespace
+
+PhoneLineState PhonePlugin::handle_call(const PhoneLineNow&, PhonePluginState& s) {
+    PhoneLineState m{};
+    m.has_stamp = true;
+    put(m.stamp.start, s.start);
+    m.stamp.revision = s.revision;
+    const phone::View v = s.phone->now();
+    m.line = line(v);
+    m.contacts = static_cast<PhoneFunction>(v.contacts);
+    m.history = static_cast<PhoneFunction>(v.history);
+    m.signal = v.signal;
+    m.battery = v.battery;
+    m.dialled = static_cast<PhoneDialled>(v.dialled);
+    return m;
+}
+
+PhoneFound PhonePlugin::handle_call(const PhoneFind& m, PhonePluginState& s) {
+    PhoneFound out{};
+    matched(out, s.phone->find(m.name, m.with_numbers));
+    return out;
+}
+
+PhoneCalled PhonePlugin::handle_call(const PhoneCallTo& m, PhonePluginState& s) {
+    return called(s.phone->call_to(m.name, m.label, m.number, m.chosen));
+}
+
+PhoneCalled PhonePlugin::handle_call(const PhoneRedial&, PhonePluginState& s) { return called(s.phone->redial()); }
 
 PhoneContacts PhonePlugin::handle_call(const PhoneContactsAsk& m, PhonePluginState& s) {
     const auto page = s.phone->contacts(m.session, m.query, m.from, m.count);

@@ -1,0 +1,5 @@
+readings:
+  tool: phone_readings
+  verbs:
+    PHONE_CALL: [["line(free)"], ["line(busy)"], ["line(none)"]]
+    PHONE_REDIAL: [["line(free)"], ["line(busy)"], ["line(none)"]]

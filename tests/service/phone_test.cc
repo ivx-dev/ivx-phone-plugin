@@ -65,7 +65,7 @@ static void cleanup() {
 
 static void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
-static pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env_extra, int out_fd = -1) {
+static pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env_extra, int out_fd = -1, int err_fd = -1) {
     std::vector<char*> a;
     for (const auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
     a.push_back(nullptr);
@@ -78,6 +78,7 @@ static pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
+    if (err_fd >= 0) posix_spawn_file_actions_adddup2(&fa, err_fd, 2);
     pid_t pid = 0;
     const int r = posix_spawn(&pid, a[0], &fa, nullptr, a.data(), ep.data());
     posix_spawn_file_actions_destroy(&fa);
@@ -1104,6 +1105,254 @@ static void old_session_refused() {
     CHECK(r.called("Dial") == 0);
 }
 
+// ---- Nina's operations: each request as her port makes it (nina/tools.yaml) -------------------------------------------------
+static PhoneCallTo to(const char* name, const char* label = "", const char* number = "", bool chosen = false) {
+    PhoneCallTo m{};
+    put(m.name, name);
+    put(m.label, label);
+    put(m.number, number);
+    m.chosen = chosen;
+    return m;
+}
+static std::string card(const std::string& name, const std::string& type, const std::string& number, const std::string& more = "") {
+    return "BEGIN:VCARD\\nVERSION:3.0\\nFN:" + name + "\\nTEL;TYPE=" + type + ":" + number + "\\n" + more + "END:VCARD\\n";
+}
+static void book(Rig& r, const std::string& name, const std::string& cards) {
+    r.doing("org.bluez.obex", "{\"book\": {\"book\": \"" + name + "\", \"vcards\": \"" + cards + "\"}}");
+}
+static void read_through(Rig& r) {
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY && st.history == PHONE_READY; }));
+}
+static bool line_is(Rig& r, PhoneLine line, PhoneDialled dialled, int ms = 5000) {
+    PhoneLineState s{};
+    for (int i = 0; i <= ms / 50; ++i) {
+        s = r.ask<PhoneLineState>(PhoneLineNow{});
+        if (s.line == line && s.dialled == dialled) return true;
+        sleep_ms(50);
+    }
+    std::fprintf(stderr, "line %d, dialled %d\n", int(s.line), int(s.dialled));
+    return false;
+}
+
+// phone_now: a phone or none, a ring, a call, signal and battery. The message has no field for a name or a number.
+static void nina_now() {
+    Rig r;
+    r.up();
+    auto s = r.ask<PhoneLineState>(PhoneLineNow{});
+    CHECK(s.has_stamp && s.line == PHONE_LINE_NO_PHONE && s.dialled == PHONE_DIALLED_NONE && s.signal == -1 && s.battery == -1);
+    r.phone_connected();
+    read_through(r);
+    r.doing("org.ofono", "{\"network\": {\"strength\": 80, \"battery\": 3}}");
+    CHECK(r.until([](const PhoneState& st) { return st.battery == 3; }));
+    s = r.ask<PhoneLineState>(PhoneLineNow{});
+    CHECK(s.line == PHONE_LINE_FREE && s.signal == 4 && s.battery == 3 && s.contacts == PHONE_READY);
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0101\"}}");
+    CHECK(line_is(r, PHONE_LINE_RINGS, PHONE_DIALLED_NONE));
+}
+
+// phone_find: at most five matches, their labels, a number only when asked for; never the book.
+static void nina_find() {
+    Rig r;
+    r.up();
+    std::string cards = card("Owner Own", "CELL", "+1-555-0100");
+    for (int i = 1; i <= 7; ++i) cards += card("Kim Sample " + std::to_string(i), "CELL", "+1-555-014" + std::to_string(i));
+    book(r, "pb", cards + card("Ada Example", "CELL", "+1-555-0101", "TEL;TYPE=HOME:+1-555-0102\\n"));
+    r.phone_connected();
+    read_through(r);
+    PhoneFind f{};
+    put(f.name, "  ADA ");
+    auto a = r.ask<PhoneFound>(f);
+    CHECK(a.reason == PLUGIN_OK && a.total == 1 && a.matches_count == 1 && a.matches[0].numbers_count == 2);
+    CHECK(std::string(a.matches[0].name) == "Ada Example" && std::string(a.matches[0].numbers[1].label) == "home");
+    CHECK(!a.matches[0].numbers[0].number[0] && !a.matches[0].numbers[1].number[0]);   // not asked for: not given
+    f.with_numbers = true;
+    CHECK(std::string(r.ask<PhoneFound>(f).matches[0].numbers[0].number) == "+1-555-0101");
+    put(f.name, "kim");
+    a = r.ask<PhoneFound>(f);
+    CHECK(a.total == 7 && a.matches_count == 5);
+    put(f.name, "Zoe");
+    a = r.ask<PhoneFound>(f);
+    CHECK(a.reason == PLUGIN_NO_SUCH && a.why == PHONE_WHY_NO_SUCH_NAME && a.matches_count == 0);
+    put(f.name, " ");
+    a = r.ask<PhoneFound>(f);
+    CHECK(a.reason == PLUGIN_INVALID && a.total == 0 && a.matches_count == 0);
+    CHECK(r.called("Dial") == 0);
+}
+
+// phone_call, one whole match: dialled once, whom in the answer; what became of it in her state; none beside a call.
+static void nina_calls_one_match() {
+    Rig r;
+    r.up();
+    r.phone_connected();
+    read_through(r);
+    auto a = r.ask<PhoneCalled>(to("ben sample"));
+    CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Ben Sample" && std::string(a.label) == "mobile" && a.matches_count == 0);
+    CHECK(line_is(r, PHONE_LINE_DIALS, PHONE_DIALLED_ASKED));
+    CHECK(r.called("Dial") == 1 && r.called("Dial", "+1-555-0111") == 1);
+    a = r.ask<PhoneCalled>(to("ben sample"));     // the same wish twice is one call
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_CALL_STANDS);
+    r.doing("org.ofono", "{\"far_alerting\": {}}");
+    CHECK(line_is(r, PHONE_LINE_DIALS, PHONE_DIALLED_RINGS));
+    r.doing("org.ofono", "{\"far_answer\": {}}");
+    CHECK(line_is(r, PHONE_LINE_CALL, PHONE_DIALLED_ANSWERED));
+    CHECK(r.ask<PhoneCalled>(to("", "", "+1-555-0110")).why == PHONE_WHY_CALL_STANDS);
+    CHECK(r.ask<PhoneCalled>(PhoneRedial{}).why == PHONE_WHY_CALL_STANDS);
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_OVER));
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0101\"}}");
+    CHECK(line_is(r, PHONE_LINE_RINGS, PHONE_DIALLED_OVER));
+    CHECK(r.ask<PhoneCalled>(to("ben sample")).why == PHONE_WHY_CALL_STANDS);   // nor beside a ring
+    CHECK(r.called("Dial") == 1);
+}
+
+// A doubtful match is never dialled: an unknown name, several, a part of a name, several numbers.
+static void nina_never_dials_a_doubt() {
+    Rig r;
+    r.up();
+    r.phone_connected();
+    read_through(r);
+    auto a = r.ask<PhoneCalled>(to("Zoe"));
+    CHECK(a.reason == PLUGIN_NO_SUCH && a.why == PHONE_WHY_NO_SUCH_NAME && a.matches_count == 0);
+    a = r.ask<PhoneCalled>(to("Ada"));
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_SEVERAL && a.total == 2 && a.matches_count == 2);
+    CHECK(!a.matches[0].numbers[0].number[0]);
+    CHECK(r.ask<PhoneCalled>(to("Ada", "", "", true)).why == PHONE_WHY_SEVERAL);   // `chosen` is no name
+    a = r.ask<PhoneCalled>(to("Ben"));
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_WEAK && a.matches_count == 1);
+    a = r.ask<PhoneCalled>(to("Ada Example"));
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_WHICH_NUMBER && a.matches_count == 1 && a.matches[0].numbers_count == 2);
+    CHECK(r.ask<PhoneCalled>(to("Ada Example", "work")).why == PHONE_WHY_WHICH_NUMBER);
+    CHECK(r.ask<PhoneCalled>(to("Ada Example", "", "+1-555-0199")).why == PHONE_WHY_WHICH_NUMBER);   // a number not hers
+    CHECK(r.ask<PhoneCalled>(to("")).why == PHONE_WHY_NOT_SAID);
+    CHECK(r.ask<PhoneCalled>(to("", "", "*21*+1-555-0110#")).why == PHONE_WHY_NOT_A_NUMBER);
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 0);
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_NONE));
+    a = r.ask<PhoneCalled>(to("Ada Example", "home"));
+    CHECK(a.reason == PLUGIN_OK && std::string(a.label) == "home" && r.called("Dial", "+1-555-0102") == 1 && r.called("Dial") == 1);
+}
+
+// Two contacts of one name, and one whose whole name is a part of another's: asked, and dialled only when it is one.
+static void nina_two_of_one_name() {
+    Rig r;
+    r.up();
+    book(r, "pb", card("Owner Own", "CELL", "+1-555-0100") + card("Cy Same", "CELL", "+1-555-0141") + card("Cy Same", "CELL", "+1-555-0142") +
+                  card("Dee", "CELL", "+1-555-0143") + card("Dee Sample", "CELL", "+1-555-0144"));
+    r.phone_connected();
+    read_through(r);
+    CHECK(r.ask<PhoneCalled>(to("Cy Same")).why == PHONE_WHY_SEVERAL);
+    auto a = r.ask<PhoneCalled>(to("Cy Same", "mobile", "", true));
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_SEVERAL && a.matches_count == 2);   // still two
+    CHECK(r.ask<PhoneCalled>(to("Dee")).why == PHONE_WHY_SEVERAL);
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 0);
+    a = r.ask<PhoneCalled>(to("Dee", "", "", true));     // asked, and the person meant this one
+    CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Dee" && r.called("Dial", "+1-555-0143") == 1);
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_ENDED_THERE));
+    CHECK(r.ask<PhoneCalled>(to("Cy Same", "", "+1 555 0142", true)).reason == PLUGIN_OK);
+    CHECK(r.called("Dial", "+1-555-0142") == 1 && r.called("Dial") == 2);
+}
+
+// No phone; a phone that keeps its contacts: a name cannot be found, a number said can be called.
+static void nina_no_phone_no_contacts() {
+    Rig r;
+    r.up();
+    PhoneFind f{};
+    put(f.name, "Ada");
+    CHECK(r.ask<PhoneFound>(f).why == PHONE_WHY_NO_PHONE);
+    CHECK(r.ask<PhoneCalled>(to("Ada")).why == PHONE_WHY_NO_PHONE);
+    CHECK(r.ask<PhoneCalled>(PhoneRedial{}).why == PHONE_WHY_NO_PHONE);
+    r.doing("org.bluez.obex", "{\"refuse\": {\"at\": \"session\", \"error\": \"org.bluez.obex.Error.Forbidden\"}}");
+    r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_REFUSED; }));
+    CHECK(r.ask<PhoneFound>(f).why == PHONE_WHY_NO_CONTACTS);
+    CHECK(r.ask<PhoneCalled>(to("Ada Example")).why == PHONE_WHY_NO_CONTACTS);
+    CHECK(r.ask<PhoneCalled>(PhoneRedial{}).why == PHONE_WHY_NO_CONTACTS);
+    CHECK(r.called("Dial") == 0);
+    CHECK(r.ask<PhoneCalled>(to("", "", "+1-555-0110")).reason == PLUGIN_OK && r.called("Dial", "+1-555-0110") == 1);
+}
+
+// A dial that fails: refused at once; lost with the network; never confirmed. Never dialled again.
+static void nina_dial_fails() {
+    Rig r;
+    r.up();
+    r.phone_connected();
+    read_through(r);
+    r.doing("org.ofono", "{\"refuse_dial\": {\"error\": \"org.ofono.Error.Failed\"}}");
+    auto a = r.ask<PhoneCalled>(to("Ben Sample"));
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_PHONE_SAID_NO && !a.name[0]);
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_REFUSED) && r.called("Dial") == 1);
+    r.doing("org.ofono", "{\"refuse_dial\": {\"error\": \"\"}}");
+    CHECK(r.ask<PhoneCalled>(to("Ben Sample")).reason == PLUGIN_OK);
+    r.doing("org.ofono", "{\"far_hangup\": {\"reason\": \"network\"}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_NO_NETWORK));
+    r.doing("org.ofono", "{\"dial_unanswered\": {\"dialled\": false}}");
+    CHECK(r.ask<PhoneCalled>(to("Ben Sample")).reason == PLUGIN_OK);
+    CHECK(line_is(r, PHONE_LINE_DIALS, PHONE_DIALLED_ASKED));
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_UNCONFIRMED, 40000) && r.called("Dial") == 3);
+}
+
+// phone_redial: the phone's newest outgoing call, then the last one of this link, by a hand too. It never says whose.
+static void nina_redial() {
+    Rig r;
+    r.up();
+    const std::string at = "X-IRMC-CALL-DATETIME;";
+    book(r, "cch", card("Ben Sample", "CELL", "+1-555-0111", at + "MISSED:20261226T181500\\n") +
+                   card("Old Sample", "CELL", "+1-555-0151", at + "DIALED:20261224T090000\\n") +
+                   card("Ada Example", "CELL", "+1-555-0101", at + "DIALED:20261225T093000\\n"));
+    const uint32_t s = r.phone_connected();
+    read_through(r);
+    auto a = r.ask<PhoneCalled>(PhoneRedial{});
+    CHECK(a.reason == PLUGIN_OK && !a.name[0] && !a.label[0] && a.matches_count == 0);
+    CHECK(r.called("Dial", "+1-555-0101") == 1 && r.called("Dial") == 1);
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_ENDED_THERE));
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0110");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_OK);
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_ENDED_THERE));
+    CHECK(r.ask<PhoneCalled>(PhoneRedial{}).reason == PLUGIN_OK && r.called("Dial", "+1-555-0110") == 2);
+}
+static void nina_redial_nothing_before() {
+    Rig r;
+    r.up();
+    book(r, "cch", card("Ben Sample", "CELL", "+1-555-0111", "X-IRMC-CALL-DATETIME;MISSED:20261226T181500\\n"));
+    r.phone_connected();
+    read_through(r);
+    const auto a = r.ask<PhoneCalled>(PhoneRedial{});    // a missed call is not one we made
+    CHECK(a.reason == PLUGIN_NO_SUCH && a.why == PHONE_WHY_NOTHING_BEFORE && r.called("Dial") == 0);
+}
+
+// What the presenter writes on its output holds no name and no number, whatever she asked and however it ended.
+static void nina_writes_no_name() {
+    Rig r;
+    r.start_bus();
+    r.start_standins();
+    const std::string written = r.dir + "/presenter.log";
+    const int fd = open(written.c_str(), O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    r.presenter = spawn({presenter_bin}, {"THEIA_CONFIG=" + r.config, "RUNTIME_DIRECTORY=" + r.vcards}, fd, fd);
+    close(fd);
+    r.phone_connected();
+    read_through(r);
+    PhoneFind f{};
+    put(f.name, "Ada");
+    f.with_numbers = true;
+    r.ask<PhoneFound>(f);
+    r.ask<PhoneCalled>(to("Ada"));
+    r.ask<PhoneCalled>(to("Zoe"));
+    r.ask<PhoneCalled>(to("", "", "12-555-01x"));
+    r.doing("org.ofono", "{\"refuse_dial\": {\"error\": \"org.ofono.Error.Failed\"}}");
+    CHECK(r.ask<PhoneCalled>(to("Ben Sample")).why == PHONE_WHY_PHONE_SAID_NO);
+    std::ifstream in(written);
+    const std::string all((std::istreambuf_iterator<char>(in)), {});
+    CHECK(all.find("the phone refused the dial") != std::string::npos);   // the file is the presenter's
+    for (const char* no : {"Ada", "Zoe", "Ben", "Sample", "555"}) CHECK(all.find(no) == std::string::npos);
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "phone_test PRESENTER STANDIN [CASE]\n");
@@ -1150,6 +1399,16 @@ int main(int argc, char** argv) {
         {"mute_on_the_car_side", mute_on_the_car_side},
         {"mute_said_again_after_a_restart", mute_said_again_after_a_restart},
         {"audio_service_restarted", audio_service_restarted},
+        {"nina_now", nina_now},
+        {"nina_find", nina_find},
+        {"nina_calls_one_match", nina_calls_one_match},
+        {"nina_never_dials_a_doubt", nina_never_dials_a_doubt},
+        {"nina_two_of_one_name", nina_two_of_one_name},
+        {"nina_no_phone_no_contacts", nina_no_phone_no_contacts},
+        {"nina_dial_fails", nina_dial_fails},
+        {"nina_redial", nina_redial},
+        {"nina_redial_nothing_before", nina_redial_nothing_before},
+        {"nina_writes_no_name", nina_writes_no_name},
     };
     const char* only = argc > 3 ? argv[3] : std::getenv("PHONE_CASE");
     int ran = 0;
