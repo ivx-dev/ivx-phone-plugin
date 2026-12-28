@@ -16,5 +16,8 @@ view:
 system:
   # no folders: its unit makes its tmpfs folder (RuntimeDirectory=ivx-phone, yocto/), where a vCard lives for the moment it is read
   memory_mb: 64
+  units:                   # what a unit of its own opens beyond unix and tipc (ivx-hmi ivi-core/README.md)
+    ivx-phone-obex.service:  # obexd, for the phone book and messages over Bluetooth (yocto/)
+      address_families: [bluetooth]
   services:                # the call's sound: the image's part `phone` (WirePlumber's Bluetooth unit), asked by the node port (audiod/README.md)
     - {name: phone, provided_by: image, audio: {role: Call}}
