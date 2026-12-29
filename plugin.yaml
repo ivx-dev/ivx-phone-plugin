@@ -1,7 +1,7 @@
 # Phone (IVX-IMP-003 v0.2): hands-free calls over Bluetooth; the one owner of Bluetooth in the car. README.md
 name: phone
 id: 28                     # ivx manifests/addresses.yaml
-version: 0.3.1
+version: 0.3.2
 category: phone
 description: hands-free calls from the selected phone, its contacts and recent calls, in memory only
 avatar: avatar.webp
@@ -13,6 +13,14 @@ view:
   qml: Phone.View
   icon: phone
   order: 13
+  # No button in the top bar: its card on Home, a call and Nina lead to its page. Which phones are
+  # paired, which is used and forgetting one are a node of its menu that Settings, Plugins, Phone opens. An IVI Core before that day
+  # refuses a menu without a launcher: the car's software comes first.
+  launcher: false
+  configure: phones
+  menu:
+    items:
+      - {id: phones, name: Phones, icon: phone}
   presentations: [{id: full, kind: full}, {id: card, kind: card, compact: true}]
 system:
   # no folders: its unit makes its tmpfs folder (RuntimeDirectory=ivx-phone, yocto/), where a vCard lives for the moment it is read

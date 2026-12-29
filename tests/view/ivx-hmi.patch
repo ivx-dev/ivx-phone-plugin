@@ -1,41 +1,37 @@
 diff --git a/.bazelignore b/.bazelignore
-index 0009e66..d0615a1 100644
 --- a/.bazelignore
 +++ b/.bazelignore
-@@ -13,3 +13,4 @@ plugins/notices
+@@ -11,3 +11,4 @@ plugins/screen
+ plugins/notices
  plugins/fm_radio
  plugins/profile
- plugins/google
 +plugins/phone
 diff --git a/MODULE.bazel b/MODULE.bazel
-index 6150c75..da321f8 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
 @@ -216,3 +216,10 @@ local_path_override(
-     module_name = "google",
-     path = "plugins/google",
+     module_name = "profile",
+     path = "plugins/profile",
  )
 +
-+# SCRATCH ONLY (claudia, M4 step 5): the phone plugin from its scratch tree, for the view's pictures. Never pushed.
++# SCRATCH ONLY: the phone plugin from its own repository, for the pictures of its view. Never pushed.
 +bazel_dep(name = "phone", version = "0.1.0", dev_dependency = True)
 +local_path_override(
 +    module_name = "phone",
-+    path = "../ivx-phone-plugin",   # where this repository is
++    path = "../ivx-phone-plugin",   # where that repository is
 +)
 diff --git a/tests/node-plugin/BUILD.bazel b/tests/node-plugin/BUILD.bazel
-index 11fd051..68904fe 100644
 --- a/tests/node-plugin/BUILD.bazel
 +++ b/tests/node-plugin/BUILD.bazel
-@@ -117,3 +117,29 @@ home_test({"agenda": "nina_agenda", "timers": "nina_timers", "narration": "nina_
- })
- 
- node_plugin("google", "Google")
+@@ -176,3 +176,28 @@ sh_test(
+     data = LIVE + ["@noble_pipewire//:ROOT", "@noble_pipewire//:runtime", "@roboto_flex//file"],
+     tags = ["block-network", "resources:tipc:1"],
+ )
 +
-+# SCRATCH ONLY: the phone in the general check, now that every plugin gets an empty system bus of the test's own.
++# SCRATCH ONLY: the phone in the general check, where every plugin gets an empty system bus of the test's own.
 +node_plugin("phone", "Phone")
 +
-+# SCRATCH ONLY (claudia, M4 step 5; never pushed): the phone's view and its pictures, with the presenter on a private bus with
-+# the stand-ins.
++# SCRATCH ONLY: the phone's view and its pictures, with the presenter on a private bus with the stand-ins.
 +_PHONE = [
 +    ":phone_pictures_check",
 +    "@pero_theia//platform/supervisor/main:supervisor",

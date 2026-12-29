@@ -137,6 +137,7 @@ QVariantMap PhoneInView::map(const State& s) {
                   {"code", text(s.code)}, {"parked", s.parked}, {"list", calls},
                   // since_s is as it was when told: the view counts on from here
                   {"told_ms", QDateTime::currentMSecsSinceEpoch()}};
+    m["holds"] = standing;   // a call's page is not covered by one that comes by itself (ivx-hmi ivi-core/README.md): Android Auto's
     if (s.signal >= 0) m["signal"] = s.signal;
     if (s.battery >= 0) m["battery"] = s.battery;
     return m;

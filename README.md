@@ -29,10 +29,17 @@ thirds on (Core exchanges them by the pane's step), and `Talk.qml`, what the thr
 view's node: the presenter's state in words (`list` holds the calls: `active` is Core's own flag), and each button an operation.
 Contacts and recent calls are asked a page at a time and kept by nobody.
 
+It has no button in the car's top bar. Its card on Home opens the page with the recent calls, the contacts and the number pad, and so does
+Nina ("open the phone"). The paired phones, pairing one, which one is used and forgetting one are a node of its menu (`configure: phones`) that
+Settings, Plugins, Car, Phone opens with its button Phones; the bar's Settings leads back. A call shows on either page, and so do the six
+digits of a phone that pairs. An IVI Core before 29 December 2026 refuses this manifest (a menu without a launcher): the car's software is
+updated first. While a call rings or runs the view says `holds`: Android Auto's screen, which comes up by itself, waits for it when the
+phone's page is open.
+
 The pictures are taken by ivx-hmi's IVI Core host (`tests/node-plugin`), with the presenter on a private bus with the
 stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone_pictures.cpp` in
 `tests/node-plugin/own/`, then `scripts/bazel test //tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
-of six moments (no phone, idle, a ring, a call, ended, contacts), in the test's outputs. Its controls:
+of six moments (no phone, idle, a ring, a call, ended, contacts), and the phones' page, in the test's outputs. Its controls:
 `IVX_HMI=<that tree> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
 every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10).
 

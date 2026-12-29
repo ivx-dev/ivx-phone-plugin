@@ -84,14 +84,31 @@ int main(int argc, char** argv) {
             QTest::qWait(600);
             CHECK(core->ask("grab phone " + moment + "-" + width) == "ok");
         }
+        return 0;
     };
 
     // No phone
     if (!Rig::wait([&] { return state()["adapter"].toBool(); }, 10000)) qCritical() << "seen:" << core->ask("see phone");
     CHECK(state()["adapter"].toBool());
-    CHECK(core->ask("show phone full third") == "ok" && core->says("phone", "phone.pair", "Pair a phone"));
-    pictures("no-phone");
-    std::puts("PH-V1 no phone: \"No phone\", and how to pair one");
+    // The phones, pairing one, which is used and forgetting one are the page that Settings opens (view.configure: phones), and nowhere else
+    const auto phones = [&](bool there) { return core->ask(QString("view phone") + (there ? " phones" : "")) == "ok"; };
+    const auto shows = [&](const char* words) {   // seen, not only there
+        for (const auto& text : QJsonDocument::fromJson(core->ask("inks phone").toUtf8()).array())
+            if (text.toObject()["words"].toString().startsWith(words)) return true;
+        return false;
+    };
+    const auto comes = [&](const char* words) { return Rig::wait([&] { return shows(words); }, 5000); };
+    for (const char* room : {"third", "whole"}) {
+        CHECK(core->ask(QString("show phone full ") + room) == "ok" && phones(false) && core->ask("size phone " + QString(room == QString("third") ? "455" : "1280") + " 780") == "ok");
+        CHECK(comes("Pair one in Settings, Plugins, Phone.") && !shows("Pair a phone"));
+        CHECK(phones(true) && comes("Pair a phone") && comes("No paired phone") && !shows("Pair one in"));
+        CHECK(phones(false));
+    }
+    CHECK(pictures("no-phone") == 0);
+    CHECK(core->ask("show phone full whole") == "ok" && phones(true));
+    CHECK(pictures("phones-none") == 0);
+    CHECK(phones(false));
+    std::puts("PH-V1 no phone: where one is paired; pairing is on the page that Settings opens");
 
     // A phone, its signal, battery and network, and its recent calls
     CHECK(doing("org.bluez", R"({"phone": {"paired": true, "connected": true, "trusted": true, "alias": "Test phone"}})"));
@@ -100,14 +117,26 @@ int main(int argc, char** argv) {
     CHECK(Rig::wait([&] { return state()["phone"] == "Test phone" && state()["history"] == "ready" && state()["contacts"] == "ready"; }, 15000));
     CHECK(core->ask("show phone full third") == "ok");
     CHECK(Rig::wait([&] { return core->ask("text phone phone.recent").contains("Ben Sample"); }, 5000));
-    pictures("idle");
+    CHECK(pictures("idle") == 0);
     std::puts("PH-V2 a phone: its name, signal and battery; the last calls, the missed one marked");
+
+    // The phones: the chosen one is used for calls or forgotten; none of the page's calls and contacts is beside them
+    for (const char* room : {"third", "whole"}) {
+        CHECK(core->ask(QString("show phone full ") + room) == "ok" && phones(false) && core->ask("size phone " + QString(room == QString("third") ? "455" : "1280") + " 780") == "ok" && comes("Ben Sample") && !shows("Pair a phone"));
+        CHECK(phones(true) && comes("Pair a phone") && shows("Connected") && !shows("Ben Sample") && !shows("Contacts") && !shows("Number pad"));
+        CHECK(comes("Forget") && !shows("Use for calls"));   // of the one in use, which no list lets anybody press
+        CHECK(phones(false));
+    }
+    CHECK(core->ask("show phone full whole") == "ok" && phones(true) && core->ask("size phone 1280 338") == "ok");
+    QTest::qWait(600);
+    CHECK(core->ask("grab phone phones-1280") == "ok" && phones(false));
+    std::puts("PH-V7 the phones: listed, the one in use ready to be forgotten, and another paired, on their own page alone");
 
     // A ring: who, Answer and Decline, the dial's hint
     CHECK(doing("org.ofono", R"({"ring": {"number": "+1-555-0101"}})"));
     CHECK(Rig::wait([&] { return first("incoming")["name"] == "Ada Example"; }, 5000));
     CHECK(core->ask("show phone full third") == "ok" && core->says("phone", "phone.ringing", "Ada Example"));
-    pictures("ring");
+    CHECK(pictures("ring") == 0);
     std::puts("PH-V3 a ring: the caller's name from the book, Answer and Decline, the dial's press");
 
     // Answered by a finger on Answer: the time goes on
@@ -115,18 +144,18 @@ int main(int argc, char** argv) {
     CHECK(Rig::wait([&] { return !first("active").isEmpty(); }, 5000));
     QTest::qWait(3200);
     CHECK(core->says("phone", "phone.who", "Ada Example") && core->ask("text phone phone.status").contains(QRegularExpression("^0:0[2-5]$")));
-    pictures("call");
+    CHECK(pictures("call") == 0);
     // Whatever is open beside it, a call in progress shows: its Keypad is there to be pressed with the phones' page open.
     for (const char* room : {"two_thirds", "whole"}) {
-        CHECK(core->ask(QString("show phone full ") + room) == "ok" && core->press("phone", "phone.tab.phones"));
-        CHECK(core->press("phone", "phone.tones") && core->press("phone", "phone.tones") && core->press("phone", "phone.tab.recents"));
+        CHECK(core->ask(QString("show phone full ") + room) == "ok" && phones(true));
+        CHECK(core->press("phone", "phone.tones") && core->press("phone", "phone.tones") && phones(false));
     }
     std::puts("PH-V4 a call: who, the time, End, Mute, Keypad, the sound to the phone; the call shows whatever page is open");
 
     // Ended from the view
     CHECK(core->ask("show phone full third") == "ok" && core->press("phone", "phone.end"));
     CHECK(Rig::wait([&] { return !first("ended").isEmpty(); }, 5000));
-    pictures("ended");
+    CHECK(pictures("ended") == 0);
     std::puts("PH-V5 ended here: \"Call ended\" for a while");
 
     // The whole width: a contact chosen, its numbers on the right
@@ -141,6 +170,22 @@ int main(int argc, char** argv) {
     QTest::qWait(600);
     CHECK(core->ask("grab phone contacts-910") == "ok");
     std::puts("PH-V6 contacts, a page: a contact chosen, its numbers beside the list");
+
+    // Two phones: another is pressed in the list and used or forgotten; the one in use is forgotten without a press on it
+    CHECK(doing("org.bluez", R"({"phone": {"address": "00:00:5E:00:53:02", "paired": true, "trusted": true, "alias": "Second phone"}})"));
+    const auto named = [&](const char* label) {
+        for (const auto& d : state()["devices"].toArray())
+            if (d.toObject()["label"] == label) return d.toObject()["device"].toString();
+        return QString();
+    };
+    CHECK(core->ask("show phone full whole") == "ok" && phones(true) && core->ask("size phone 1280 338") == "ok" && comes("Second phone") && !shows("Use for calls"));
+    CHECK(core->press("phone", "phone.phones." + named("Second phone")) && comes("Use for calls") && shows("Forget"));
+    QTest::qWait(600);
+    CHECK(core->ask("grab phone phones-two-1280") == "ok");
+    CHECK(core->press("phone", "phone.forget") && Rig::wait([&] { return named("Second phone").isEmpty(); }, 5000) && !named("Test phone").isEmpty());
+    CHECK(core->ask("show phone full third") == "ok" && phones(true) && comes("Test phone") && core->press("phone", "phone.forget"));
+    CHECK(Rig::wait([&] { return state()["devices"].toArray().isEmpty(); }, 5000) && comes("No paired phone"));
+    std::puts("PH-V8 another phone used or forgotten, and the one in use forgotten");
 
     standins.terminate();
     daemon.terminate();

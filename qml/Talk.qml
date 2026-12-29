@@ -25,6 +25,16 @@ QtObject {
     readonly property var ended: (!ringing && !current) ? calls.find(c => c.state === "ended") ?? null : null
     readonly property bool idle: connected && !ringing && !current && !ended
 
+    // Of the phones the one that was picked, else the one in use, which a list does not let anybody press
+    function device(picked) {
+        const all = state.devices ?? []
+        return all.find(d => d.device === picked) ?? all.find(d => d.selected) ?? null
+    }
+
+    // No phone is connected: where the phones are
+    readonly property string where: (state.devices ?? []).length ? qsTr("None of your phones is connected. They are in Settings, Plugins, Phone.")
+                                                                 : qsTr("Pair one in Settings, Plugins, Phone.")
+
     // What went wrong with the last thing asked, in one line; gone with the next one.
     property string trouble: ""
 

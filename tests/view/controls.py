@@ -18,10 +18,17 @@ C = [
      "the caller's name is not shown"),
     ("apps/PhoneView/impl/PhoneView_handlers.cc", '{"name", text(c.name)}, {"since_s", c.since_s}', '{"name", ""}, {"since_s", c.since_s}',
      "the view node drops the name"),
-    ("qml/Simple.qml", '        visible: talk.idle && simple.recent.length > 0\n', '        visible: false\n', "the recent calls are not shown"),
+    ("qml/Simple.qml", '        visible: !simple.phones && talk.idle && simple.recent.length > 0\n', '        visible: false\n', "the recent calls are not shown"),
     ("qml/Full.qml", "        // Controls do not wrap: the second row of a call's buttons\n        Controls {\n            visible: full.talk.ringing === null && full.talk.current !== null\n",
-     "        // Controls do not wrap: the second row of a call's buttons\n        Controls {\n            visible: full.talk.ringing === null && full.talk.current !== null && full.tab !== \"phones\"\n",
+     "        // Controls do not wrap: the second row of a call's buttons\n        Controls {\n            visible: full.talk.ringing === null && full.talk.current !== null && !full.phones\n",
      "the phones' page hides the call"),
+    ("qml/Full.qml", '            visible: full.phones && full.talk.pairing !== "open"', '            visible: full.talk.pairing !== "open"',
+     "a phone is paired on the calls' page too"),
+    ("qml/Simple.qml", '        visible: simple.phones && talk.pairing !== "open"', '        visible: talk.pairing !== "open"',
+     "a phone is paired on the calls' page too, in a third"),
+    ("qml/Talk.qml", " ?? all.find(d => d.selected) ?? null", " ?? null", "the phone in use cannot be forgotten"),
+    ("qml/Simple.qml", '        visible: !simple.phones && talk.idle && simple.recent.length > 0\n', '        visible: talk.idle && simple.recent.length > 0\n',
+     "the recent calls beside the phones"),
 ]
 wrong = 0
 for name, old, new, what in C:

@@ -2,20 +2,24 @@ import IVX.Catalog
 import QtQml
 
 // From two thirds of the screen on, and over the whole width the same view wider (v0.1 section 3, IVX-IMP-003 v0.2 section 7).
-// Left: Recents, Contacts, the number pad, the phones. Right: the call, or the chosen contact's numbers, or the chosen phone.
+// Left: Recents, Contacts, the number pad. Right: the call, or the chosen contact's numbers. The phones, pairing one, which is used and
+// forgetting one, are the node of its menu that Settings opens (view.configure: "phones"), in the same two places.
 // Contacts and recent calls are asked a page at a time and kept by nobody (SEC-P08). While driving: no new number typed, no
 // search typed, no paging through the whole book, no pairing (v0.1 rule 5, the one conditions table).
 Content {
     id: full
     readonly property Talk talk: Talk { model: full.model }
     readonly property bool typing: full.model.typing ?? false
-    property string tab: "recents"
+    readonly property bool phones: full.model.view === "phones"
+    property string chosen: "recents"
+    readonly property string tab: phones ? "phones" : chosen
     property var rows: []             // the page shown on the left
     property int total: 0
     property int from: 0
     property string query: ""
     property var contact: null        // the chosen contact, from the page
-    property string device: ""        // the chosen phone
+    property string picked: ""        // of the phones
+    readonly property var device: talk.device(picked)
     property bool tones: false
     property string typed: ""
 
@@ -45,11 +49,11 @@ Content {
         first: [
             Choice {
                 objectName: "phone.tab"
-                visible: full.talk.connected || (full.talk.state.devices ?? []).length > 0
+                visible: !full.phones && (full.talk.connected || (full.talk.state.devices ?? []).length > 0)
                 options: [{key: "recents", text: qsTr("Recents")}, {key: "contacts", text: qsTr("Contacts")},
-                          {key: "pad", text: qsTr("Number pad")}, {key: "phones", text: qsTr("Phones")}]
+                          {key: "pad", text: qsTr("Number pad")}]
                 value: full.tab
-                onChosen: key => full.tab = key
+                onChosen: key => full.chosen = key
             },
             Field {
                 objectName: "phone.search"
@@ -95,19 +99,20 @@ Content {
             },
             List {
                 objectName: "phone.phones"
-                visible: full.tab === "phones" && (full.talk.state.devices ?? []).length > 0
+                visible: full.phones && (full.talk.state.devices ?? []).length > 0
                 items: (full.talk.state.devices ?? []).map(d => ({key: d.device, name: d.label, on: d.selected,
                                                                   words: d.connected ? qsTr("Connected") : qsTr("Paired")}))
-                onChosen: key => full.device = key
+                onChosen: key => full.picked = key
             },
-            Empty { visible: full.tab === "phones" && (full.talk.state.devices ?? []).length === 0; text: qsTr("No paired phone") }
+            Empty { visible: full.phones && (full.talk.state.devices ?? []).length === 0; text: qsTr("No paired phone") }
         ]
 
         Trouble { visible: full.talk.trouble !== ""; text: full.talk.trouble }
         // No phone: what a phone needs
-        Heading { visible: !full.talk.connected && full.talk.pending === null; text: qsTr("No phone") }
+        Heading { visible: !full.phones && !full.talk.connected && full.talk.pending === null; text: qsTr("No phone") }
+        Text { objectName: "phone.where"; visible: !full.phones && !full.talk.connected && full.talk.pending === null; text: full.talk.where }
         Text {
-            visible: !full.talk.connected && full.talk.pending === null && full.talk.pairing !== "open"
+            visible: full.phones && (full.talk.state.devices ?? []).length === 0 && full.talk.pairing !== "open"
             text: full.talk.parked ? qsTr("Pair a phone: the car becomes visible to it for two minutes.")
                                    : qsTr("A phone is paired while the car is parked.")
         }
@@ -193,13 +198,13 @@ Content {
 
         // The phones: the chosen one, and pairing (only parked)
         Heading {
-            visible: full.tab === "phones" && full.device !== "" && full.talk.ringing === null && full.talk.current === null
-            text: ((full.talk.state.devices ?? []).find(d => d.device === full.device) ?? {label: ""}).label
+            visible: full.phones && full.device !== null && full.talk.ringing === null && full.talk.current === null
+            text: full.device?.label ?? ""
         }
         Controls {
-            visible: full.tab === "phones" && full.device !== "" && full.talk.ringing === null && full.talk.current === null
-            Button { objectName: "phone.select"; text: qsTr("Use for calls"); enabled: full.talk.available; onPressed: full.talk.ask("select", {device: full.device}) }
-            Button { objectName: "phone.forget"; text: qsTr("Forget"); ghost: true; enabled: full.talk.available; onPressed: { full.talk.ask("forget", {device: full.device}); full.device = "" } }
+            visible: full.phones && full.device !== null && full.talk.ringing === null && full.talk.current === null
+            Button { objectName: "phone.select"; visible: !(full.device?.selected ?? true); text: qsTr("Use for calls"); enabled: full.talk.available; onPressed: full.talk.ask("select", {device: full.device.device}) }
+            Button { objectName: "phone.forget"; text: qsTr("Forget"); ghost: true; enabled: full.talk.available; onPressed: { full.talk.ask("forget", {device: full.device.device}); full.picked = "" } }
         }
         Heading { visible: full.talk.pending !== null; text: qsTr("Pair with %1?").arg(full.talk.pending ? full.talk.pending.label : "") }
         Heading { objectName: "phone.code"; visible: full.talk.pending !== null; text: full.talk.state.code ?? "" }
@@ -210,12 +215,12 @@ Content {
             Button { objectName: "phone.pair.no"; text: qsTr("No"); ghost: true; onPressed: full.talk.ask("pairing_confirm", {device: full.talk.pending.device, yes: false}) }
         }
         Text {
-            visible: (full.tab === "phones" || !full.talk.connected) && full.talk.pairing === "open"
+            visible: full.phones && full.talk.pairing === "open"
             text: qsTr("The car is visible. On the phone, choose it in Bluetooth.")
         }
         Button {
             objectName: "phone.pair"
-            visible: (full.tab === "phones" || !full.talk.connected) && full.talk.pairing !== "open" && full.talk.pending === null && full.talk.current === null
+            visible: full.phones && full.talk.pairing !== "open" && full.talk.pending === null && full.talk.current === null
             text: full.talk.parked ? qsTr("Pair a phone") : qsTr("Pair a phone while parked")
             enabled: full.talk.available && full.talk.parked
             onPressed: full.talk.ask("pairing_open", {seconds: 120})
