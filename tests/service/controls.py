@@ -171,13 +171,50 @@ CONTROLS = [
      'for (const auto& [id, c] : x.calls) if (standing(c.state)) return answer(not_dialled(Said::Refused, Why::CallStands));\n        if (name.empty())',
      'if (name.empty())', 'she dials beside a call'),
     ('nina_never_dials_a_doubt', 'Phone.cc',
-     'if (hits.size() > 1 && !(chosen && !whole.empty())) return answer(not_dialled(given(Said::Refused, Why::Several, hits, false)));\n'
-     '        if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));',
-     'if (whole.empty()) whole.push_back(hits.front());', 'the first of several matches is dialled'),
+     'if (!chosen || !x.offer.covers(meant, now)) {', 'if (whole.empty()) whole.push_back(hits.front());\n            if (false) {',
+     'the first of several matches is dialled'),
     ('nina_never_dials_a_doubt', 'Phone.cc',
      'if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));',
      'if (whole.empty()) whole = hits;', 'a part of a name is dialled'),
     ('nina_two_of_one_name', 'Phone.cc', 'if (fits != 1)', 'if (fits == 0)', 'one of two contacts of one name is dialled'),
+    ('nina_chosen_only_of_the_offered', 'Phone.cc', 'if (!chosen || !x.offer.covers(meant, now)) {', 'if (!chosen || whole.empty()) {',
+     '`chosen` is believed on her word alone'),
+    ('nina_chosen_only_of_the_offered', 'Phone.cc', 'for (const auto& c : several.rows) offered.push_back(c.name);',
+     'for (const auto* c : hits) offered.push_back(shown(*c));', 'names that were not shown count as offered'),
+    ('nina_chosen_only_of_the_offered', 'Phone.cc', '        return given(Said::Ok, Why::Unset, hits, with_numbers);',
+     '        for (const auto* c : hits) x.offer.made({shown(*c), shown(*hits.front())}, names::Offer::Clock::now());\n'
+     '        return given(Said::Ok, Why::Unset, hits, with_numbers);', "phone_find's names count as offered"),
+    ('nina_chosen_only_of_the_offered', 'Phone.cc',
+     '    std::stable_partition(hits.begin(), hits.end(), [&](const Contact* c) { return whole_name(*c) == name; });\n', '',
+     'the contact of that whole name is cut off by the five'),
+    ('nina_chosen_only_of_the_offered', 'Phone.cc', '        x.offer.forget();                // a question is answered by one call, whoever made it\n', '',
+     'one question gives two calls'),
+    ('nina_offer_ends_with_the_book', 'Phone.cc', 'if (!std::equal(contacts.begin(), contacts.end(), read.begin(), read.end(), same)) offer.forget();',
+     '(void)same;', 'names offered of the contacts before are still believed'),
+    ('nina_offer_ends_with_the_book', 'Phone.cc', 'if (!std::equal(contacts.begin(), contacts.end(), read.begin(), read.end(), same)) offer.forget();',
+     '(void)same; offer.forget();', 'every reading of the contacts forgets the offer'),
+    ('nina_offer_ends_with_the_book', 'Phone.cc', '        last_out.reset();\n        offer.forget();\n', '        last_out.reset();\n',
+     'names offered on an earlier link are still believed'),
+    ('nina_names_without_marks', 'Phone.cc', 'return names::fold(shown(c)); }', 'return lower(words(shown(c))); }',
+     "the phone's names are compared with their marks"),
+    ('nina_names_without_marks', 'Phone.cc', '[this, name = names::fold(name), with_numbers]', '[this, name = lower(words(name)), with_numbers]',
+     'the name said is compared with its marks'),
+    ('nina_names_without_marks', 'Phone.cc', '            if (!chosen || !x.offer.covers(meant, now)) {',
+     '            for (const auto* c : whole) if (names::spelled(shown(*c)) == spelled) return dial_for_nina(c->numbers[0].number, c->name, "", answer);\n'
+     '            if (!chosen || !x.offer.covers(meant, now)) {', 'of two that differ in marks the one written as said is dialled unasked'),
+    ('nina_names_without_marks', 'Phone.cc', 'if (!written.empty()) whole = std::move(written);', '',
+     'of two that differ in marks none can be called'),
+    # How names are compared, and how long an offer stands (names.<case>: names_test, the rules alone)
+    ('names.found_without_marks_and_case', 'Names.cc', '    return spelled(without_marks(spelled(name)));', '    return spelled(name);', 'the marks count'),
+    ('names.found_without_marks_and_case', 'Names.cc', 'if (l != std::end(kLetters) && l->letter == c) flat += l->apart;\n            else ', '',
+     'only ASCII has a lower case'),
+    ('names.marks_tell_apart', 'Names.cc', 'std::string spelled(const std::string& name) {\n',
+     'std::string spelled(const std::string& given) {\n    const std::string name = without_marks(given);\n', 'the marks are lost where they are asked for'),
+    ('names.broken_text', 'Names.cc', '        if ((byte(at + i) & 0xC0) != 0x80) return kBroken;\n', '',
+     'what follows a character that was cut is taken as its rest'),
+    ('names.broken_text', 'Names.cc', '            flat += "\\357\\277\\275";\n', '            ;\n', 'broken bytes are left out, and two names are one'),
+    ('names.offer_lasts_two_minutes', 'Names.cc', '!names.empty() && now - at_ < Lasts &&', '!names.empty() && (now, true) &&', 'an offer never ends'),
+    ('names.offer_lasts_two_minutes', 'Names.cc', '!names.empty() && now', 'now', 'no name at all counts as offered'),
     ('nina_no_phone_no_contacts', 'Phone.cc', '        if (x.fn_contacts != Fn::Ready) return answer(not_dialled(Said::Refused, Why::NoContacts));\n', '',
      'contacts that cannot be read are told as no such name'),
     ('nina_dial_fails', 'Phone.cc', 'case Ended::Unconfirmed: dialled = Dialled::Unconfirmed; break;', '',
@@ -192,7 +229,9 @@ CONTROLS = [
 
 
 def run_case(case):
-    target, case = ("//tests/service:call_turn_test", case[5:]) if case.startswith("turn.") else ("//tests/service:phone_test", case)
+    rules = {"turn": "call_turn_test", "names": "names_test"}
+    of, _, rest = case.partition(".")
+    target, case = (f"//tests/service:{rules[of]}", rest) if of in rules else ("//tests/service:phone_test", case)
     return subprocess.run([BAZEL, "test", "--repository_disable_download", *os.environ.get("PHONE_BAZEL_FLAGS", "").split(), target,
                            f"--test_env=PHONE_CASE={case}", "--test_output=errors", "--noshow_progress"],
                           cwd=TOP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

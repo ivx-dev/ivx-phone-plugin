@@ -29,3 +29,13 @@ cc_test(
     env_inherit = ["PHONE_CASE"],
     deps = ["//apps/PhonePlugin/impl:call_turn"],
 )
+
+# How names are compared, and how long an offer of names stands: the rules alone, with a clock of the test's.
+cc_test(
+    name = "names_test",
+    size = "small",
+    srcs = ["names_test.cc"],
+    copts = ["-Wall", "-Wextra"],
+    env_inherit = ["PHONE_CASE"],
+    deps = ["//apps/PhonePlugin/impl:names"],
+)

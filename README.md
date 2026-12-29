@@ -49,7 +49,10 @@ every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10)
 
 The presenter matches, not her model: several contacts, a name said in part, or several numbers dial nothing, and come
 back as `why` and `matches` for her question. `chosen` says that the person has named one of several; it still has to be
-one whole name and one number. Not here: `phone_hang_up` (by the spec no tool: she does not listen during a call),
+one whole name and one number, and it is believed only of the names that the last `PHONE_WHY_SEVERAL` answer gave: for two
+minutes, until a call is made, the phone's link or its contacts change. What `phone_find` gave is no such offer: nobody was
+asked there which one is meant. Names are compared without case and marks ("olmez" is "Ölmez"; `impl/Names.cc`, its table
+made by `scripts/names_table.py`); names that differ in marks alone are several. Not here: `phone_hang_up` (by the spec no tool: she does not listen during a call),
 `phone_answer` and `phone_decline` (they wait for `CallWord`).
 
 **Before this part goes into a car:** the presenter writes no name and no number to a log, but nina-car's port writes the
@@ -115,6 +118,9 @@ After a change of `nina/rules` or of the model: ivx-hmi's `plugins/build-rules` 
 | `nina_calls_one_match` | one whole match dialled once; her dial asked, ringing, answered, over; refused beside a call and a ring | |
 | `nina_never_dials_a_doubt` | an unknown name, several, a part of a name, several numbers, a network code: Dial never sent | |
 | `nina_two_of_one_name` | two contacts of one name: asked, also once `chosen`; dialled by the number that tells them apart | |
+| `nina_chosen_only_of_the_offered` | `chosen` on a first call, after `phone_find`, or of a name beyond the five shown: asked, not dialled; of an offered one: dialled once, and the offer is used up | |
+| `nina_offer_ends_with_the_book` | contacts read again unchanged: the offer stands; changed, or a new link of the phone: asked again | |
+| `nina_names_without_marks` | a name found without its marks and in any case, written as one character or two; two that differ in marks alone: asked | |
 | `nina_no_phone_no_contacts` | no phone: refused; contacts refused: no name found, a number said is called | |
 | `nina_dial_fails` | refused, lost with the network, never confirmed; never dialled again | |
 | `nina_redial`, `nina_redial_nothing_before` | the newest outgoing call, then this link's last, by a hand too; a missed call is none | |
@@ -125,7 +131,10 @@ every 10 s, given back at the end, a denied ask again after 5 s, a lost lease as
 ignored, Route and Mute only while granted, the driver's mute said again when the turn is taken again (also when the
 service still mutes and the driver does not), an unanswered mute asked again at each tick, the next call unmuted.
 
-Each case has a control in `tests/service/controls.py` (`turn.<case>`: call_turn_test's).
+`tests/service/names_test.cc` checks how names are compared (case, marks, letters of two, broken UTF-8) and that an offer of
+names stands two minutes, with a clock of its own.
+
+Each case has a control in `tests/service/controls.py` (`turn.<case>`: call_turn_test's, `names.<case>`: names_test's).
 
 ## Licences
 

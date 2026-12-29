@@ -1250,8 +1250,112 @@ static void nina_two_of_one_name() {
     CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Dee" && r.called("Dial", "+1-555-0143") == 1);
     r.doing("org.ofono", "{\"far_hangup\": {}}");
     CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_ENDED_THERE));
+    CHECK(r.ask<PhoneCalled>(to("Cy Same")).why == PHONE_WHY_SEVERAL);
+    CHECK(r.ask<PhoneCalled>(to("Cy Same", "", "", true)).why == PHONE_WHY_SEVERAL);   // asked for the number itself
     CHECK(r.ask<PhoneCalled>(to("Cy Same", "", "+1 555 0142", true)).reason == PLUGIN_OK);
     CHECK(r.called("Dial", "+1-555-0142") == 1 && r.called("Dial") == 2);
+}
+
+static void hung_up(Rig& r) {
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(line_is(r, PHONE_LINE_FREE, PHONE_DIALLED_ENDED_THERE));
+}
+
+// `chosen` is believed only of a name that a SEVERAL answer gave her to ask about: once, and not of phone_find's.
+static void nina_chosen_only_of_the_offered() {
+    Rig r;
+    r.up();
+    std::string cards = card("Owner Own", "CELL", "+1-555-0100") + card("Ann", "CELL", "+1-555-0141") + card("Ann Example", "CELL", "+1-555-0142");
+    for (int i = 1; i <= 5; ++i) cards += card("Kim Sample " + std::to_string(i), "CELL", "+1-555-015" + std::to_string(i));
+    book(r, "pb", cards + card("Kim Zed", "CELL", "+1-555-0156") + card("Kim Zed Example", "CELL", "+1-555-0157") +
+                  card("Zed", "CELL", "+1-555-0158") + card("Al Zed", "CELL", "+1-555-0161") + card("Bo Zed", "CELL", "+1-555-0162") +
+                  card("Cy Zed", "CELL", "+1-555-0163"));
+    r.phone_connected();
+    read_through(r);
+    PhoneFind f{};
+    put(f.name, "Ann");
+    CHECK(r.ask<PhoneFound>(f).total == 2);              // looked up: nobody was asked which one
+    auto a = r.ask<PhoneCalled>(to("Ann", "", "", true));   // her first call
+    CHECK(a.reason == PLUGIN_REFUSED && a.why == PHONE_WHY_SEVERAL && a.total == 2 && a.matches_count == 2);
+    a = r.ask<PhoneCalled>(to("Kim"));
+    CHECK(a.why == PHONE_WHY_SEVERAL && a.total == 7 && a.matches_count == 5);
+    CHECK(r.ask<PhoneCalled>(to("Ann", "", "", true)).why == PHONE_WHY_SEVERAL);       // of an earlier question
+    CHECK(r.ask<PhoneCalled>(to("Kim")).why == PHONE_WHY_SEVERAL);
+    CHECK(r.ask<PhoneCalled>(to("Kim Zed", "", "", true)).why == PHONE_WHY_SEVERAL);   // the sixth: in `total`, not shown
+    a = r.ask<PhoneCalled>(to("Zed"));                   // six; the one of that whole name is shown, though the last by name
+    CHECK(a.why == PHONE_WHY_SEVERAL && a.total == 6 && a.matches_count == 5 && std::string(a.matches[0].name) == "Zed");
+    CHECK(r.ask<PhoneCalled>(to("Ann")).why == PHONE_WHY_SEVERAL);
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 0);
+    a = r.ask<PhoneCalled>(to("Ann", "", "", true));     // offered, and chosen
+    CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Ann" && r.called("Dial", "+1-555-0141") == 1);
+    hung_up(r);
+    CHECK(r.ask<PhoneCalled>(to("Ann", "", "", true)).why == PHONE_WHY_SEVERAL);       // that question had its call
+    CHECK(r.called("Dial") == 1);
+}
+
+// The names offered are of this link and these contacts; a reading that finds the same changes nothing.
+static void nina_offer_ends_with_the_book() {
+    Rig r;
+    std::ofstream(r.config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << r.address
+                            << "\", \"contacts_again_s\": 1}}}\n";
+    r.up();
+    const std::string cards = card("Owner Own", "CELL", "+1-555-0100") + card("Ann", "CELL", "+1-555-0141") + card("Ann Example", "CELL", "+1-555-0142");
+    book(r, "pb", cards);
+    r.phone_connected();
+    read_through(r);
+    const auto read_again = [&] {   // two readings begun from now on: the first of them is over
+        const int before = r.called("CreateSession");
+        for (int i = 0; i < 200 && r.called("CreateSession") < before + 2; ++i) sleep_ms(50);
+        CHECK(r.called("CreateSession") >= before + 2);
+    };
+    CHECK(r.ask<PhoneCalled>(to("Ann")).why == PHONE_WHY_SEVERAL);
+    read_again();
+    CHECK(r.ask<PhoneCalled>(to("Ann", "", "", true)).reason == PLUGIN_OK && r.called("Dial", "+1-555-0141") == 1);
+    hung_up(r);
+    CHECK(r.ask<PhoneCalled>(to("Ann")).why == PHONE_WHY_SEVERAL);
+    book(r, "pb", cards + card("Ann Sample", "CELL", "+1-555-0143"));
+    read_again();
+    auto a = r.ask<PhoneCalled>(to("Ann", "", "", true));
+    CHECK(a.why == PHONE_WHY_SEVERAL && a.total == 3);
+    r.doing("org.ofono", "{\"modem_gone\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.calls == PHONE_FUNCTION_UNSET; }));
+    r.doing("org.ofono", "{\"modem\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.calls == PHONE_READY; }));
+    read_through(r);
+    CHECK(r.ask<PhoneCalled>(to("Ann", "", "", true)).why == PHONE_WHY_SEVERAL);
+    CHECK(r.called("Dial") == 1);
+}
+
+// A name said without its marks, in another case, or written as letter and mark: found, and given back as the phone has
+// it. Two that differ in marks alone are two: asked, though one is written just as it was said.
+static void nina_names_without_marks() {
+    Rig r;
+    r.up();
+    book(r, "pb", card("Owner Own", "CELL", "+1-555-0100") + card("Ștefan Example", "CELL", "+1-555-0141") +
+                  card("O\u0308lmez Example", "CELL", "+1-555-0142") + card("Jose Sample", "CELL", "+1-555-0143") +
+                  card("Łucja", "CELL", "+1-555-0144") + card("Lucja", "CELL", "+1-555-0145"));
+    r.phone_connected();
+    read_through(r);
+    PhoneFind f{};
+    for (const char* said : {"stefan", "ȘTEFAN", "S\u0326tefan"}) {
+        put(f.name, said);
+        const auto a = r.ask<PhoneFound>(f);
+        CHECK(a.total == 1 && std::string(a.matches[0].name) == "Ștefan Example");
+    }
+    put(f.name, "\u0308");                               // a mark alone is no name, and never the book
+    CHECK(r.ask<PhoneFound>(f).why == PHONE_WHY_NOT_SAID && r.ask<PhoneCalled>(to("\u0308")).why == PHONE_WHY_NOT_SAID);
+    CHECK(r.ask<PhoneCalled>(to("Lucja")).why == PHONE_WHY_SEVERAL);
+    CHECK(r.ask<PhoneCalled>(to("LUCJA\u0301", "", "", true)).why == PHONE_WHY_SEVERAL);   // neither of the two
+    sleep_ms(300);
+    CHECK(r.called("Dial") == 0);
+    auto a = r.ask<PhoneCalled>(to("Łucja", "", "", true));
+    CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Łucja" && r.called("Dial", "+1-555-0144") == 1);
+    hung_up(r);
+    CHECK(r.ask<PhoneCalled>(to("ölmez example")).reason == PLUGIN_OK && r.called("Dial", "+1-555-0142") == 1);
+    hung_up(r);
+    a = r.ask<PhoneCalled>(to("José Sample"));            // the marks are said, the phone has none
+    CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Jose Sample" && r.called("Dial", "+1-555-0143") == 1 && r.called("Dial") == 3);
 }
 
 // No phone; a phone that keeps its contacts: a name cannot be found, a number said can be called.
@@ -1404,6 +1508,9 @@ int main(int argc, char** argv) {
         {"nina_calls_one_match", nina_calls_one_match},
         {"nina_never_dials_a_doubt", nina_never_dials_a_doubt},
         {"nina_two_of_one_name", nina_two_of_one_name},
+        {"nina_chosen_only_of_the_offered", nina_chosen_only_of_the_offered},
+        {"nina_offer_ends_with_the_book", nina_offer_ends_with_the_book},
+        {"nina_names_without_marks", nina_names_without_marks},
         {"nina_no_phone_no_contacts", nina_no_phone_no_contacts},
         {"nina_dial_fails", nina_dial_fails},
         {"nina_redial", nina_redial},

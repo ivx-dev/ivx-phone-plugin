@@ -19,6 +19,8 @@
 // Everything below runs on the bus thread, except the public methods, which only ask it.
 #include "impl/Phone.hh"
 
+#include "impl/Names.hh"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -138,6 +140,7 @@ struct Phone::Impl {
     uint32_t ninas_call = 0;                   // the last call Nina dialled, and what became of it
     Dialled dialled = Dialled::None;
     std::optional<std::string> last_out;       // the last number called on this link, here or on the phone; "": not told us
+    names::Offer offer;                        // the contacts Nina was last given to ask about: `chosen` is of these alone
     bool phone_muted = false;
     int signal = -1, battery = -1;
     std::string op;
@@ -683,6 +686,7 @@ struct Phone::Impl {
         for (auto& [id, c] : calls) if (standing(c.state)) end(c, Ended::Link);
         modem = found;
         last_out.reset();
+        offer.forget();
         phone_muted = false;
         signal = battery = -1;
         op.clear();
@@ -808,6 +812,7 @@ struct Phone::Impl {
     void forget_book() {
         if (syncing) finish("");
         contacts.clear();
+        offer.forget();
         recents.clear();
         fn_contacts = fn_history = Fn::Unset;
         read_at = {};
@@ -963,9 +968,16 @@ struct Phone::Impl {
 
     void loaded(const std::string& b, const std::string& text) {
         if (b == "pb") {
-            contacts.clear();
+            std::vector<Contact> read;
             uint32_t n = 0;
-            for (auto& c : vcard::contacts(text)) contacts.push_back({"c" + std::to_string(++n), c.name, c.numbers});
+            for (auto& c : vcard::contacts(text)) read.push_back({"c" + std::to_string(++n), c.name, c.numbers});
+            // Read again every ten minutes, mostly the same: only a change makes the names offered old ones
+            const auto one = [](const vcard::Number& a, const vcard::Number& b) { return a.label == b.label && a.number == b.number; };
+            const auto same = [one](const Contact& a, const Contact& b) {
+                return a.name == b.name && std::equal(a.numbers.begin(), a.numbers.end(), b.numbers.begin(), b.numbers.end(), one);
+            };
+            if (!std::equal(contacts.begin(), contacts.end(), read.begin(), read.end(), same)) offer.forget();
+            contacts = std::move(read);
             fn_contacts = Fn::Ready;
             // A ringing number that the book now names
             for (auto& [id, c] : calls) if (c.name.empty()) c.name = name_for(c.number);
@@ -1143,6 +1155,7 @@ std::optional<Result> Phone::dial_to(const std::string& to, const std::string& n
         c.name = name.empty() ? x.name_for(to) : name;
         x.calls[c.id] = c;
         x.last_out = to;
+        x.offer.forget();                // a question is answered by one call, whoever made it
         if (ninas) { x.ninas_call = c.id; x.dialled = Dialled::Asked; }
         const uint32_t id = c.id;
         const std::string m = x.modem;
@@ -1222,7 +1235,9 @@ std::string words(const std::string& s) {
     while (in >> w) out += (out.empty() ? "" : " ") + w;
     return out;
 }
-std::string whole_name(const Contact& c) { return lower(words(held(c.name, 48))); }
+// As her answer shows it
+std::string shown(const Contact& c) { return held(c.name, 48); }
+std::string whole_name(const Contact& c) { return names::fold(shown(c)); }
 // The whole number, its writing left out: two numbers that differ in the country only are two
 std::string digits(const std::string& number) {
     std::string out;
@@ -1236,28 +1251,31 @@ Matches given(Said said, Why why, const std::vector<const Contact*>& hits, bool 
     out.total = uint32_t(hits.size());
     for (const auto* c : hits) {
         if (out.rows.size() == kMatches) break;
-        out.rows.push_back({"", held(c->name, 48), c->numbers});
+        out.rows.push_back({"", shown(*c), c->numbers});
         if (!with_numbers) for (auto& n : out.rows.back().numbers) n.number.clear();
     }
     return out;
 }
 Called not_dialled(Matches m) { return Called{std::move(m), "", ""}; }
 Called not_dialled(Said said, Why why) { return not_dialled(given(said, why, {}, false)); }
+// `name` folded. Those of whom it is the whole name come first: beyond the fifth they would never be offered.
 std::vector<const Contact*> named(const std::vector<Contact>& all, const std::string& name) {
     std::vector<const Contact*> hits;
     for (const auto& c : all) if (whole_name(c).find(name) != std::string::npos) hits.push_back(&c);
+    std::stable_partition(hits.begin(), hits.end(), [&](const Contact* c) { return whole_name(*c) == name; });
     return hits;
 }
 }  // namespace
 
 Matches Phone::find(const std::string& name, bool with_numbers) {
-    return d->bus->ask<Matches>([this, name = lower(words(name)), with_numbers]() -> Matches {
+    return d->bus->ask<Matches>([this, name = names::fold(name), with_numbers]() -> Matches {
         auto& x = *d;
         if (x.modem.empty()) return given(Said::Refused, Why::NoPhone, {}, false);
         if (x.fn_contacts != Fn::Ready) return given(Said::Refused, Why::NoContacts, {}, false);
         if (name.empty()) return given(Said::Invalid, Why::NotSaid, {}, false);   // never the book
         const auto hits = named(x.contacts, name);
         if (hits.empty()) return given(Said::NoSuch, Why::NoSuchName, {}, false);
+        // No offer: a look-up asks nobody which one is meant, so `chosen` is not believed on it
         return given(Said::Ok, Why::Unset, hits, with_numbers);
     }, kAsk).value_or(given(Said::Refused, Why::NoAnswer, {}, false));
 }
@@ -1278,7 +1296,8 @@ void Phone::dial_for_nina(const std::string& to, const std::string& name, const 
 }
 
 Called Phone::call_to(const std::string& asked, const std::string& label, const std::string& number, bool chosen) {
-    return d->bus->ask_later<Called>([this, name = lower(words(asked)), label = lower(words(label)), number, chosen](std::function<void(Called)> answer) {
+    return d->bus->ask_later<Called>([this, name = names::fold(asked), spelled = names::spelled(asked), label = lower(words(label)), number,
+                                      chosen](std::function<void(Called)> answer) {
         auto& x = *d;
         if (x.modem.empty()) return answer(not_dialled(Said::Refused, Why::NoPhone));
         for (const auto& [id, c] : x.calls) if (standing(c.state)) return answer(not_dialled(Said::Refused, Why::CallStands));
@@ -1292,7 +1311,25 @@ Called Phone::call_to(const std::string& asked, const std::string& label, const 
         std::vector<const Contact*> whole;
         for (const auto* c : hits) if (whole_name(*c) == name) whole.push_back(c);
         // A doubtful match is her question, never a call: several contacts, or one whose name was said in part
-        if (hits.size() > 1 && !(chosen && !whole.empty())) return answer(not_dialled(given(Said::Refused, Why::Several, hits, false)));
+        if (hits.size() > 1) {
+            const auto now = names::Offer::Clock::now();
+            std::vector<std::string> meant;
+            for (const auto* c : whole) meant.push_back(shown(*c));
+            // `chosen` is the model's word: believed only of names it was given to ask about, all that sound like this one
+            if (!chosen || !x.offer.covers(meant, now)) {
+                auto several = given(Said::Refused, Why::Several, hits, false);
+                std::vector<std::string> offered;   // those shown, not the rest of `total`
+                for (const auto& c : several.rows) offered.push_back(c.name);
+                x.offer.made(std::move(offered), now);
+                return answer(not_dialled(std::move(several)));
+            }
+            x.offer.again(now);
+            // "Stefan" or "Ștefan" was the question: the one written as it is given back. Unasked, the marks decide nothing:
+            // speech leaves them out.
+            std::vector<const Contact*> written;
+            for (const auto* c : whole) if (names::spelled(shown(*c)) == spelled) written.push_back(c);
+            if (!written.empty()) whole = std::move(written);
+        }
         if (whole.empty()) return answer(not_dialled(given(Said::Refused, Why::Weak, hits, false)));
         const vcard::Number* one = nullptr;
         size_t fits = 0;

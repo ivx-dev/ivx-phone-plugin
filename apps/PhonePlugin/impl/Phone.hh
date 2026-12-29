@@ -131,7 +131,8 @@ public:
     ContactPage contacts(uint32_t session, const std::string& query, uint32_t from, uint32_t count);
     RecentPage recents(uint32_t session, uint32_t from, uint32_t count);
     // Nina's deeds: a name is matched here. Dialled only on one contact by its whole name and one number of it; every
-    // other match is given back for her question, and nothing is dialled. chosen: the person has said which of several.
+    // other match is given back for her question, and nothing is dialled. Names are compared without case and marks
+    // (Names.hh). chosen: the person has said which of several; believed only of names that the last SEVERAL answer gave.
     Matches find(const std::string& name, bool with_numbers);
     Called call_to(const std::string& name, const std::string& label, const std::string& number, bool chosen);
     Called redial();

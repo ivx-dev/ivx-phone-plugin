@@ -21,6 +21,15 @@ cc_library(
     copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
 )
 
+# Names compared without case and marks, and the names Nina's question offered: rules alone (tests/service:names_test)
+cc_library(
+    name = "names",
+    srcs = ["Names.cc", "NamesTable.hh"],
+    hdrs = ["Names.hh"],
+    includes = [".."],
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
+)
+
 cc_library(
     name = "phone_state",
     hdrs = [
@@ -57,6 +66,7 @@ cc_library(
         "-fPIC",
     ],
     deps = [
+        ":names",
         "//:model",
         "//apps/PhonePlugin/lib:phone_lib",
     ],

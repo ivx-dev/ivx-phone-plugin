@@ -30,10 +30,10 @@ tools:
       one number of it fit; otherwise it dials nothing and `matches` has what to ask the person. The answer says that it
       is dialled, not that anybody answers.
     fields:
-      name: {description: "the contact's name, as the person said it or as they chose it from `matches`"}
+      name: {description: "the contact's name, as the person said it; one chosen from `matches`: as it is written there"}
       label: {description: "mobile, home, work or other, when the person said which number"}
       number: {description: "a number that the person said themselves, digit by digit; never one that you know or guess"}
-      chosen: {description: "true only when you asked which of several was meant and the person named this one"}
+      chosen: {description: "true only when phone_call said PHONE_WHY_SEVERAL, you asked, and the person named this one of `matches`"}
     deadline_ms: 3000                           # the phone's first word on the dial comes within 2 s, or later in the state
     sent: &dialled                              # the answer is not the end of it: the state is
       while: {dialled: [PhoneDialled_PHONE_DIALLED_ASKED]}
