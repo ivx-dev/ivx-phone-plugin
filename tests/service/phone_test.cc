@@ -28,6 +28,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -1358,6 +1359,36 @@ static void nina_names_without_marks() {
     CHECK(a.reason == PLUGIN_OK && std::string(a.name) == "Jose Sample" && r.called("Dial", "+1-555-0143") == 1 && r.called("Dial") == 3);
 }
 
+// The view's search finds a name as Nina's phone_find does (names::fold): without its marks, in another case, or written
+// as letter and mark; the number still by its digits. CONTROL: what is in no name finds nobody.
+static void contacts_without_marks() {
+    Rig r;
+    r.up();
+    book(r, "pb", card("Owner Own", "CELL", "+1-555-0100") + card("Ștefan Example", "CELL", "+1-555-0141") +
+                  card("E\u0301mile Sample", "CELL", "+1-555-0142") + card("Zoë Example", "CELL", "+1-555-0143"));
+    const uint32_t s = r.phone_connected();
+    read_through(r);
+    PhoneContactsAsk q{};
+    q.session = s;
+    q.count = 10;
+    const auto found = [&](const char* typed) {
+        put(q.query, typed);
+        const auto page = r.ask<PhoneContacts>(q);
+        std::vector<std::string> rows;   // in the book's order, which is the phone's: sorted here
+        for (uint32_t i = 0; i < page.rows_count; ++i) rows.push_back(page.rows[i].name);
+        std::sort(rows.begin(), rows.end());
+        std::string names;
+        for (const auto& n : rows) names += (names.empty() ? "" : "|") + n;
+        return page.reason == PLUGIN_OK ? names : "refused";
+    };
+    for (const char* typed : {"stefan", "ȘTEFAN", "S\u0326tefan", "ștef"}) CHECK(found(typed) == "Ștefan Example");
+    for (const char* typed : {"emile", "Émile", "EMILE SAMPLE"}) CHECK(found(typed) == "E\u0301mile Sample");
+    CHECK(found("zoe") == "Zoë Example" && found("example") == "Zoë Example|Ștefan Example");
+    CHECK(found("555-0142") == "E\u0301mile Sample");      // a number by its digits, as before
+    CHECK(found("") == "E\u0301mile Sample|Zoë Example|Ștefan Example");   // the first card is the phone's own
+    CHECK(found("anybody").empty());                          // CONTROL
+}
+
 // No phone; a phone that keeps its contacts: a name cannot be found, a number said can be called.
 static void nina_no_phone_no_contacts() {
     Rig r;
@@ -1511,6 +1542,7 @@ int main(int argc, char** argv) {
         {"nina_chosen_only_of_the_offered", nina_chosen_only_of_the_offered},
         {"nina_offer_ends_with_the_book", nina_offer_ends_with_the_book},
         {"nina_names_without_marks", nina_names_without_marks},
+        {"contacts_without_marks", contacts_without_marks},
         {"nina_no_phone_no_contacts", nina_no_phone_no_contacts},
         {"nina_dial_fails", nina_dial_fails},
         {"nina_redial", nina_redial},

@@ -204,6 +204,8 @@ CONTROLS = [
      '            if (!chosen || !x.offer.covers(meant, now)) {', 'of two that differ in marks the one written as said is dialled unasked'),
     ('nina_names_without_marks', 'Phone.cc', 'if (!written.empty()) whole = std::move(written);', '',
      'of two that differ in marks none can be called'),
+    ('contacts_without_marks', 'Phone.cc', 'bool hit = name.empty() || names::fold(c.name).find(name) != std::string::npos;',
+     'bool hit = query.empty() || lower_contains(c.name, query);', "the view's search compares names with their marks"),
     # How names are compared, and how long an offer stands (names.<case>: names_test, the rules alone)
     ('names.found_without_marks_and_case', 'Names.cc', '    return spelled(without_marks(spelled(name)));', '    return spelled(name);', 'the marks count'),
     ('names.found_without_marks_and_case', 'Names.cc', 'if (l != std::end(kLetters) && l->letter == c) flat += l->apart;\n            else ', '',

@@ -1451,9 +1451,11 @@ ContactPage Phone::contacts(uint32_t session, const std::string& query, uint32_t
         // Opening the phone reads it again, when the last read is a minute old (Godwit's "when Phone opens")
         if (from == 0 && !x.syncing && std::chrono::steady_clock::now() - x.read_at > std::chrono::minutes(1)) x.sync(true);
         const auto digits = vcard::key(query);
+        // A name as Nina's phone_find compares it (names::fold): "stefan" finds "Ștefan", "emile" "Émile"
+        const auto name = names::fold(query);
         std::vector<const Contact*> hits;
         for (const auto& c : x.contacts) {
-            bool hit = query.empty() || lower_contains(c.name, query);
+            bool hit = name.empty() || names::fold(c.name).find(name) != std::string::npos;
             if (!hit && digits.size() >= 3)
                 for (const auto& n : c.numbers) hit = hit || vcard::key(n.number).find(digits) != std::string::npos;
             if (hit) hits.push_back(&c);
