@@ -12,12 +12,12 @@ bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "ivx_hmi", version = "0.0.0")
 git_override(
     module_name = "ivx_hmi",
-    commit = "b45169d8c77f8b9cb15127277816bc2cf5b624db",   # screen, below, moves with it
+    commit = "8ef214745816dda311de65f96093af7a4a72e976",   # screen, below, moves with it
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
 )
 git_override(
     module_name = "screen",
-    commit = "b45169d8c77f8b9cb15127277816bc2cf5b624db",
+    commit = "8ef214745816dda311de65f96093af7a4a72e976",
     remote = "https://github.com/ivx-dev/ivx-hmi.git",
     strip_prefix = "plugins/screen",
 )
