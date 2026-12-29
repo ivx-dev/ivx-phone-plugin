@@ -21,9 +21,9 @@ QProcessEnvironment plain() {   // the host's programs, without Qt's libraries
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     // The stand-ins' script comes last; the rig does not know it
-    Rig::need(argc > 7 && QString(argv[argc - 1]).endsWith("standin.py"), "the stand-ins' script is the last argument");
-    const QString standin = QFileInfo(argv[argc - 1]).canonicalFilePath();
-    Rig rig(argc - 1, argv);
+    Rig::need(argc > 8 && QString(argv[argc - 2]).endsWith("standin.py"), "the stand-ins' script and `parked` are the last arguments");
+    const QString standin = QFileInfo(argv[argc - 2]).canonicalFilePath(), parked = QFileInfo(argv[argc - 1]).canonicalFilePath();
+    Rig rig(argc - 2, argv);
     auto& phone = rig.plugin("phone");
 
     // The private bus, short: a socket's path has a limit
@@ -170,6 +170,33 @@ int main(int argc, char** argv) {
     QTest::qWait(600);
     CHECK(core->ask("grab phone contacts-910") == "ok");
     std::puts("PH-V6 contacts, a page: a contact chosen, its numbers beside the list");
+
+    // A phone asks to pair: the question, its six digits, Pair and No are all seen without scrolling, in the car's room for a page
+    // (338), whichever page is open and whatever was chosen on it
+    CHECK(core->ask("show phone full whole") == "ok" && core->ask("size phone 1280 400") == "ok" && phones(false) && core->press("phone", "phone.tab.contacts"));
+    CHECK(Rig::wait([&] { return core->press("phone", "phone.rows.0"); }, 5000) && core->says("phone", "phone.contact", "Ada Example"));
+    CHECK(QProcess::execute(parked, {"yes"}) == 0);
+    CHECK(Rig::wait([&] { return state()["parked"].toBool(); }, 5000));
+    CHECK(phones(true) && core->press("phone", "phone.pair") && Rig::wait([&] { return state()["pairing"] == "open"; }, 5000));
+    CHECK(doing("org.bluez", R"({"phone": {"address": "00:00:5E:00:53:03", "alias": "Third phone"}})"));
+    CHECK(doing("org.bluez", R"({"pair_from_phone": {"address": "00:00:5E:00:53:03", "passkey": 123456}})"));
+    CHECK(Rig::wait([&] { return state()["pairing"] == "confirm"; }, 5000));
+    const auto inside = [&](const char* item) {   // of the frame, whose own edge is 15 high at the foot
+        const auto r = core->ask(QString("place phone ") + item).split(',');
+        const bool so = r.size() == 4 && r[1].toDouble() >= 0 && r[1].toDouble() + r[3].toDouble() <= 338 - 15 && r[3].toDouble() > 20;
+        if (!so) qCritical() << item << r;
+        return so;
+    };
+    for (const auto& [room, width] : {std::pair{"whole", "1280"}, {"two_thirds", "910"}, {"third", "455"}})
+        for (const bool there : {true, false}) {
+            CHECK(core->ask(QString("room phone ") + room) == "ok" && core->ask(QString("size phone ") + width + " 338") == "ok" && phones(there));
+            QTest::qWait(500);
+            CHECK(core->ask("grab phone " + QString(there ? "pairing-" : "pairing-beside-") + width) == "ok");
+            CHECK(comes("Pair with Third phone?") && shows("123456") && !shows("Forget") && inside("phone.code") && inside("phone.pair.yes") && inside("phone.pair.no"));
+        }
+    CHECK(core->press("phone", "phone.pair.no") && Rig::wait([&] { return state()["pairing"] != "confirm"; }, 5000));
+    CHECK(QProcess::execute(parked, {"no"}) == 0);
+    std::puts("PH-V9 a phone asks to pair: the digits, Pair and No are seen without scrolling in every width");
 
     // Two phones: another is pressed in the list and used or forgotten; the one in use is forgotten without a press on it
     CHECK(doing("org.bluez", R"({"phone": {"address": "00:00:5E:00:53:02", "paired": true, "trusted": true, "alias": "Second phone"}})"));

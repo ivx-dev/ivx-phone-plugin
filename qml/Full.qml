@@ -187,25 +187,8 @@ Content {
         Heading { visible: full.talk.ended !== null; text: full.talk.who(full.talk.ended) }
         Text { visible: full.talk.ended !== null; text: full.talk.status(full.talk.ended) }
 
-        // No call: the chosen contact's numbers
-        Heading { objectName: "phone.contact"; visible: full.talk.idle && full.tab === "contacts" && full.contact !== null; text: full.contact ? full.contact.name : "" }
-        List {
-            objectName: "phone.numbers"
-            visible: full.talk.idle && full.tab === "contacts" && full.contact !== null
-            items: full.contact ? full.contact.numbers.map((n, i) => ({key: String(i), name: n.number, words: n.label})) : []
-            onChosen: key => full.talk.ask("dial", {contact: "", number: full.contact.numbers[Number(key)].number})
-        }
-
-        // The phones: the chosen one, and pairing (only parked)
-        Heading {
-            visible: full.phones && full.device !== null && full.talk.ringing === null && full.talk.current === null
-            text: full.device?.label ?? ""
-        }
-        Controls {
-            visible: full.phones && full.device !== null && full.talk.ringing === null && full.talk.current === null
-            Button { objectName: "phone.select"; visible: !(full.device?.selected ?? true); text: qsTr("Use for calls"); enabled: full.talk.available; onPressed: full.talk.ask("select", {device: full.device.device}) }
-            Button { objectName: "phone.forget"; text: qsTr("Forget"); ghost: true; enabled: full.talk.available; onPressed: { full.talk.ask("forget", {device: full.device.device}); full.picked = "" } }
-        }
+        // A phone asks to pair: both screens show the six digits. Nothing but a call stands over it, so that Pair and No are seen
+        // without scrolling, whichever page is open
         Heading { visible: full.talk.pending !== null; text: qsTr("Pair with %1?").arg(full.talk.pending ? full.talk.pending.label : "") }
         Heading { objectName: "phone.code"; visible: full.talk.pending !== null; text: full.talk.state.code ?? "" }
         Text { visible: full.talk.pending !== null; text: qsTr("The same six digits are on the phone.") }
@@ -213,6 +196,26 @@ Content {
             visible: full.talk.pending !== null
             Button { objectName: "phone.pair.yes"; text: qsTr("Pair"); onPressed: full.talk.ask("pairing_confirm", {device: full.talk.pending.device, yes: true}) }
             Button { objectName: "phone.pair.no"; text: qsTr("No"); ghost: true; onPressed: full.talk.ask("pairing_confirm", {device: full.talk.pending.device, yes: false}) }
+        }
+
+        // No call: the chosen contact's numbers
+        Heading { objectName: "phone.contact"; visible: full.talk.idle && full.talk.pending === null && full.tab === "contacts" && full.contact !== null; text: full.contact ? full.contact.name : "" }
+        List {
+            objectName: "phone.numbers"
+            visible: full.talk.idle && full.talk.pending === null && full.tab === "contacts" && full.contact !== null
+            items: full.contact ? full.contact.numbers.map((n, i) => ({key: String(i), name: n.number, words: n.label})) : []
+            onChosen: key => full.talk.ask("dial", {contact: "", number: full.contact.numbers[Number(key)].number})
+        }
+
+        // The phones: the chosen one, and pairing (only parked); not while one asks to pair
+        Heading {
+            visible: full.phones && full.device !== null && full.talk.pending === null && full.talk.ringing === null && full.talk.current === null
+            text: full.device?.label ?? ""
+        }
+        Controls {
+            visible: full.phones && full.device !== null && full.talk.pending === null && full.talk.ringing === null && full.talk.current === null
+            Button { objectName: "phone.select"; visible: !(full.device?.selected ?? true); text: qsTr("Use for calls"); enabled: full.talk.available; onPressed: full.talk.ask("select", {device: full.device.device}) }
+            Button { objectName: "phone.forget"; text: qsTr("Forget"); ghost: true; enabled: full.talk.available; onPressed: { full.talk.ask("forget", {device: full.device.device}); full.picked = "" } }
         }
         Text {
             visible: full.phones && full.talk.pairing === "open"
@@ -227,9 +230,9 @@ Content {
         }
 
         // Idle and nothing chosen: the phone itself
-        Heading { visible: full.talk.idle && full.tab !== "phones" && !(full.tab === "contacts" && full.contact !== null); text: full.talk.phone }
+        Heading { visible: full.talk.idle && full.talk.pending === null && full.tab !== "phones" && !(full.tab === "contacts" && full.contact !== null); text: full.talk.phone }
         Note {
-            visible: full.talk.idle && full.tab !== "phones" && !(full.tab === "contacts" && full.contact !== null)
+            visible: full.talk.idle && full.talk.pending === null && full.tab !== "phones" && !(full.tab === "contacts" && full.contact !== null)
             text: full.tab === "contacts" ? qsTr("Choose a contact to see their numbers.") : qsTr("Choose a call to call back.")
         }
     }

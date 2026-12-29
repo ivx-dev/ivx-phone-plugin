@@ -1,0 +1,11 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+# For phone_pictures in ivx-hmi's tree (README.md)
+cc_binary(
+    name = "parked",
+    testonly = True,
+    srcs = ["parked.cc"],
+    copts = ["-Wall", "-Wextra", "-Wno-unused-parameter"],
+    visibility = ["//visibility:public"],
+    deps = ["//apps/PhonePlugin/lib:phone_lib", "@pero_theia//platform/proto:platform_protos"],
+)

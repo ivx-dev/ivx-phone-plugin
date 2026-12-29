@@ -23,7 +23,7 @@ diff --git a/MODULE.bazel b/MODULE.bazel
 diff --git a/tests/node-plugin/BUILD.bazel b/tests/node-plugin/BUILD.bazel
 --- a/tests/node-plugin/BUILD.bazel
 +++ b/tests/node-plugin/BUILD.bazel
-@@ -176,3 +176,28 @@ sh_test(
+@@ -176,3 +176,29 @@ sh_test(
      data = LIVE + ["@noble_pipewire//:ROOT", "@noble_pipewire//:runtime", "@roboto_flex//file"],
      tags = ["block-network", "resources:tipc:1"],
  )
@@ -41,6 +41,7 @@ diff --git a/tests/node-plugin/BUILD.bazel b/tests/node-plugin/BUILD.bazel
 +    "@phone//apps/PhonePlugin/main:phone",
 +    "@phone//:config/phone.json",
 +    "@phone//tests/standins:standins/standin.py",
++    "@phone//tests/view:parked",
 +]
 +
 +sh_test(

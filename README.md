@@ -39,7 +39,7 @@ phone's page is open.
 The pictures are taken by ivx-hmi's IVI Core host (`tests/node-plugin`), with the presenter on a private bus with the
 stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone_pictures.cpp` in
 `tests/node-plugin/own/`, then `scripts/bazel test //tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
-of six moments (no phone, idle, a ring, a call, ended, contacts), and the phones' page, in the test's outputs. Its controls:
+of six moments (no phone, idle, a ring, a call, ended, contacts), and the phones' page and the question of a phone that pairs, in the test's outputs. Its controls:
 `IVX_HMI=<that tree> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
 every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10).
 

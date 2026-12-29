@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The picture test's controls: one fault in the phone's view at a time; ivx-hmi's phone_pictures must fail.
 
-    IVX_HMI=<ivx-hmi with ivx-hmi.patch> tests/view/controls.py
+    IVX_HMI=<ivx-hmi with ivx-hmi.patch> tests/view/controls.py [WORDS OF A FAULT...]
 """
 import os, pathlib, subprocess, sys
 P = pathlib.Path(__file__).resolve().parents[2]
@@ -26,11 +26,20 @@ C = [
      "a phone is paired on the calls' page too"),
     ("qml/Simple.qml", '        visible: simple.phones && talk.pairing !== "open"', '        visible: talk.pairing !== "open"',
      "a phone is paired on the calls' page too, in a third"),
+    ("qml/Full.qml", 'full.device !== null && full.talk.pending === null && full.talk.ringing === null && full.talk.current === null\n            Button',
+     'full.device !== null && full.talk.ringing === null && full.talk.current === null\n            Button', "Forget stands over Pair and No"),
+    ("qml/Simple.qml", 'simple.device !== null && talk.pending === null && talk.ringing === null && talk.current === null\n        Button',
+     'simple.device !== null && talk.ringing === null && talk.current === null\n        Button', "Forget beside a phone that asks, in a third"),
+    ("qml/Full.qml", '        Text { visible: full.talk.pending !== null; text: qsTr("The same six digits are on the phone.") }\n',
+     '        Text { visible: full.talk.pending !== null; text: qsTr("The same six digits are on the phone.") }\n        Heading { text: " " }\n        Heading { text: " " }\n        Heading { text: " " }\n',
+     "Pair and No under the edge"),
     ("qml/Talk.qml", " ?? all.find(d => d.selected) ?? null", " ?? null", "the phone in use cannot be forgotten"),
     ("qml/Simple.qml", '        visible: !simple.phones && talk.idle && simple.recent.length > 0\n', '        visible: talk.idle && simple.recent.length > 0\n',
      "the recent calls beside the phones"),
 ]
 wrong = 0
+if sys.argv[1:]:
+    C = [c for c in C if any(word in c[3] for word in sys.argv[1:])]
 for name, old, new, what in C:
     f = P / name
     text = f.read_text()

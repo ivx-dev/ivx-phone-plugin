@@ -121,11 +121,11 @@ Content {
         onChosen: key => simple.picked = key
     }
     Heading {
-        visible: simple.phones && simple.device !== null && talk.ringing === null && talk.current === null
+        visible: simple.phones && simple.device !== null && talk.pending === null && talk.ringing === null && talk.current === null
         text: simple.device?.label ?? ""
     }
     Controls {
-        visible: simple.phones && simple.device !== null && talk.ringing === null && talk.current === null
+        visible: simple.phones && simple.device !== null && talk.pending === null && talk.ringing === null && talk.current === null
         Button { objectName: "phone.select"; visible: !(simple.device?.selected ?? true); text: qsTr("Use for calls"); enabled: talk.available; onPressed: talk.ask("select", {device: simple.device.device}) }
         Button { objectName: "phone.forget"; text: qsTr("Forget"); ghost: true; enabled: talk.available; onPressed: { talk.ask("forget", {device: simple.device.device}); simple.picked = "" } }
     }
