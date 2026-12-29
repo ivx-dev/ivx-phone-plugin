@@ -1,9 +1,10 @@
 # Phone (IVX-IMP-003 v0.2): hands-free calls over Bluetooth; the one owner of Bluetooth in the car. README.md
 name: phone
 id: 28                     # ivx manifests/addresses.yaml
-version: 0.3.0
+version: 0.3.1
 category: phone
 description: hands-free calls from the selected phone, its contacts and recent calls, in memory only
+avatar: avatar.webp
 targets: [ivx]
 needs: [ivx-view/2, audio-focus/1]
 view:
