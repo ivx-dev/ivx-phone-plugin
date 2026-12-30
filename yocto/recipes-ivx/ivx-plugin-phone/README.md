@@ -1,6 +1,6 @@
 # The phone's system part
 
-What the package `ivx-phone-system` brings to the car: only by a bundle, never from the marketplace. The recipe comes beside `files/`.
+What the package `ivx-phone-system` brings to the car: only by a bundle, never from the depot. The recipe comes beside `files/`.
 
 | File | Goes to |
 |---|---|
