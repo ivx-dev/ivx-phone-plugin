@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   check:
-    uses: ivx-dev/ivx-hmi/.github/workflows/plugin.yml@cac147813332f2e9fc5d603cb24692463f94d303  # PIN_IVX_HMI: the check itself, and what the plugin is built with
+    uses: ivx-dev/ivx-hmi/.github/workflows/plugin.yml@caa39d60f148d80f8ca26dd77069ed65d80ac8dc  # PIN_IVX_HMI: the check itself, and what the plugin is built with
     with:
       plugins: phone
       packages: dbus-daemon python3-gi
