@@ -46,6 +46,15 @@ struct Port : CallTurn::Port {
         if (mutes == Routed::Ok) service_muted = on;
         return {mutes, service_muted};
     }
+    bool answers = true;                               // a phase word is answered
+    uint64_t revision = 0;                             // of the last phase word
+    bool tell(CallTurn::Phase p, uint64_t link, uint64_t rev) override {
+        CHECK(rev > revision);
+        revision = rev;
+        said.push_back(std::string(p == CallTurn::Phase::Active ? "active " : p == CallTurn::Phase::Ringing ? "ringing " : "quiet ") +
+                       std::to_string(link));
+        return answers;
+    }
     int count(const std::string& what) const {
         int n = 0;
         for (const auto& s : said) n += s == what;
@@ -275,6 +284,56 @@ void next_call_not_muted() {
     CHECK(p.count("mute on") == 1 && p.count("mute off") == 0 && !t.muted());
 }
 
+// The phase: said at the start and at each change, once; a ring asks for no turn
+void phase_said_at_each_change() {
+    using P = CallTurn::Phase;
+    Port p;
+    CallTurn t(p);
+    t.phase(P::Quiet, 0, at(0));
+    t.phase(P::Quiet, 0, at(100));
+    t.phase(P::Ringing, 3, at(200));
+    t.phase(P::Ringing, 3, at(300));
+    t.tick(at(20000));
+    t.phase(P::Active, 3, at(21000));
+    t.phase(P::Quiet, 3, at(22000));
+    CHECK((p.said == std::vector<std::string>{"quiet 0", "ringing 3", "active 3", "quiet 3"}) && !t.busy());
+}
+
+// Unanswered: said again, a second later while it rings, 5 s later when quiet, and at once on a change
+void phase_said_until_answered() {
+    using P = CallTurn::Phase;
+    Port p;
+    CallTurn t(p);
+    p.answers = false;
+    t.phase(P::Quiet, 0, at(0));
+    CHECK(t.busy());
+    t.tick(at(4000));
+    CHECK(p.count("quiet 0") == 1);
+    t.tick(at(5000));
+    CHECK(p.count("quiet 0") == 2);
+    t.phase(P::Ringing, 1, at(5100));   // at once
+    CHECK(p.count("ringing 1") == 1);
+    t.tick(at(5600));
+    CHECK(p.count("ringing 1") == 1);
+    p.answers = true;
+    t.tick(at(6100));
+    CHECK(p.count("ringing 1") == 2 && !t.busy());
+    t.tick(at(60000));
+    CHECK(p.count("ringing 1") == 2);
+}
+
+// The service came back: it knows nothing, so the phase is said anew
+void phase_said_again_after_the_service() {
+    using P = CallTurn::Phase;
+    Port p;
+    CallTurn t(p);
+    t.phase(P::Ringing, 1, at(0));
+    t.gone();
+    CHECK(t.busy());
+    t.tick(at(100));
+    CHECK(p.count("ringing 1") == 2 && !t.busy());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -291,6 +350,9 @@ int main(int argc, char** argv) {
         {"unmuted_said_after_a_restart", unmuted_said_after_a_restart},
         {"mute_owed_until_answered", mute_owed_until_answered},
         {"next_call_not_muted", next_call_not_muted},
+        {"phase_said_at_each_change", phase_said_at_each_change},
+        {"phase_said_until_answered", phase_said_until_answered},
+        {"phase_said_again_after_the_service", phase_said_again_after_the_service},
     };
     const char* env = std::getenv("PHONE_CASE");
     const std::string only = argc > 1 ? argv[1] : env ? env : "";

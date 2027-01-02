@@ -234,6 +234,26 @@ CONTROLS = [
      'the phone is switched during a call'),
     ('forget_stops_reconnect', 'Phone.cc', 'return sd_bus_message_append(m, "o", path.c_str()); },\n                    [this, done]',
      'return sd_bus_message_append(m, "o", "/org/bluez/none"); },\n                    [this, done]', 'Forget leaves the bond'),
+    ('the_audio_service_is_told_of_a_ring', 'PhonePlugin_handlers.cc', '    s.turn->phase(phase_of(v), v.session, now);', '',
+     'the audio service is not told of a ring'),
+    ('the_audio_service_is_told_of_a_ring', 'PhonePlugin_handlers.cc', '        if (c.state == phone::CallState::Incoming || c.state == phone::CallState::Waiting) return CallTurn::Phase::Ringing;\n',
+     '', 'a ring is no phase'),
+    ('turn.phase_said_at_each_change', 'CallTurn.cc', '(told_ && *told_ == *want_) || ', '', 'the phase is said again and again'),
+    ('turn.phase_said_until_answered', 'CallTurn.cc', '++revision_)) {', '++revision_) || true) {', 'an unanswered word counts as said'),
+    ('turn.phase_said_again_after_the_service', 'CallTurn.hh', '        forget();\n        told_.reset();', '        forget();',
+     'a service that came back is not told'),
+    ('a_lost_phone_is_paged_again', 'Phone.cc', 'if (was_connected && !d.connected) { page(path); pump(); }', '(void)was_connected;',
+     'a lost phone is not paged'),
+    ('a_lost_phone_is_paged_again', 'Phone.cc', 'if (connecting.count(path) || in_use_but(path))', 'if (connecting.count(path))',
+     'paged while another phone is in use'),
+    ('paging.growing_pauses_for_ten_minutes', 'Paging.hh', 's.pause = std::min(2 * s.pause, Longest * unit_);', '', 'the pauses do not grow'),
+    ('paging.growing_pauses_for_ten_minutes', 'Paging.hh', 'if (s.at > s.end) series_.erase(it);', '', 'the series never ends'),
+    ('paging.a_page_out_is_not_due_again', 'Paging.hh', '                s.out = true;\n', '', 'a phone being paged is due again'),
+    ('paging.begun_anew_and_stopped', 'Paging.hh', 'void stop(const std::string& id) { series_.erase(id); }', 'void stop(const std::string&) {}',
+     'a series is never stopped'),
+    ('a_short_break_keeps_the_book', 'Phone.cc', 'if (!kept_back()) sync();', 'kept_back(); sync();', 'a short break reads all anew'),
+    ('a_short_break_keeps_the_book', 'Phone.cc', 'kept_timer = 0; forget_book(); tell(); });', 'kept_timer = 0; tell(); });',
+     "a lost link's contacts stay"),
     ('calls_without_contacts', 'Phone.cc', 'if (x.modem.empty()) return x.refused("no phone is connected for calls");',
      'if (x.modem.empty() || x.fn_contacts != Fn::Ready) return x.refused("no phone is connected for calls");',
      'no dial without the contacts'),
@@ -245,7 +265,7 @@ CONTROLS = [
 
 
 def run_case(case):
-    rules = {"turn": "call_turn_test", "names": "names_test"}
+    rules = {"turn": "call_turn_test", "names": "names_test", "paging": "paging_test"}
     of, _, rest = case.partition(".")
     target, case = (f"//tests/service:{rules[of]}", rest) if of in rules else ("//tests/service:phone_test", case)
     return subprocess.run([BAZEL, "test", "--repository_disable_download", *os.environ.get("PHONE_BAZEL_FLAGS", "").split(), target,

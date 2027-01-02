@@ -3,6 +3,17 @@
 
 namespace phone {
 
+// Unanswered: again in a second while a phone rings or calls, else in a while.
+void CallTurn::say(Clock::time_point now) {
+    if (!want_ || (told_ && *told_ == *want_) || now < next_tell_) return;
+    if (port_.tell(want_->phase, want_->link, ++revision_)) {
+        told_ = want_;
+        return;
+    }
+    told_.reset();
+    next_tell_ = now + (want_->phase == Phase::Quiet ? Again : std::chrono::seconds{1});
+}
+
 void CallTurn::calls(bool in_progress, Clock::time_point now) {
     wanted_ = in_progress;
     if (!wanted_) {   // the calls have ended: the turn is given back at once

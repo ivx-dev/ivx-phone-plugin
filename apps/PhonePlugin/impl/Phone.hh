@@ -108,6 +108,8 @@ struct Called { Matches not_dialled; std::string name, label; };
 struct Config {
     std::string bus = "system";
     uint32_t contacts_again_s = 600;
+    uint32_t page_unit_ms = 1000;   // the unit of the pauses between pages of a lost phone (Paging.hh): a test's is shorter
+    uint32_t book_kept_ms = 120000; // what memory holds of a phone whose link was lost, this long
     std::string vcards;             // the directory obexd writes into: in memory (RuntimeDirectory), or none is read
     int dial_wait_ms = 30000;       // Godwit's 30 s for Dial's answer; then the phone is asked
     std::string aa_handoff;         // the Android Auto plugin's hand-over socket (IVX_AA_BT_HANDOFF); none: no profile

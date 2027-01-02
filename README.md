@@ -14,7 +14,7 @@ from which its cars take plugins: [theia-depot, `docs/depot.md`](https://github.
 ## Build and test
 
 ```
-scripts/bazel test //tests/service:phone_test //tests/standins:all
+scripts/bazel test //tests/service/... //tests/standins:all
 ```
 
 `phone_test` starts, for each case, a private `dbus-daemon` (its own configuration, a socket in the test's folder),
@@ -87,6 +87,9 @@ After a change of `nina/rules` or of the model: ivx-hmi's `plugins/build-rules` 
 | Parked is Theia's State Management's word, asked twice a second through ivx-hmi `vehicle/state` as IVI Core asks it: one judge of parked in the car. Unknown or no answer is not parked. `Car` is the stand-in's, for a rig without it, refused while it answers | revisor, 27 December |
 | Android Auto's RFCOMM profile (4de17a00-…) registered with BlueZ only while a paired phone is selected and the Android Auto plugin listens on its hand-over socket (`aa_handoff`, its IVX_AA_BT_HANDOFF), unregistered when either goes; bonded phones only; a connection handed over only from the selected phone, as one SOCK_SEQPACKET message: the socket by SCM_RIGHTS, the phone's object path as text (its engine patch 0006) | spec step 4, WP01, revisor |
 | A call in progress (dialling, ringing at the far side, active, held) takes the `Call` role at ivx-audiod by its node port (`audio: {role: Call}` in plugin.yaml, the image's part `phone`, whose unit is WirePlumber's Bluetooth one): asked with GAIN, renewed every 10 s, given back as soon as the calls have ended; a ring alone takes nothing. Denied or unanswered: asked again in 5 s; a lost lease or a restarted service: asked again | revisor, step 6 |
+| What the link is in is told to ivx-audiod (`Phase`: none, ringing, or a call, dialling too; the link's session, a revision) at each change, at the start, and again when the service has come back; an unanswered word is said again. There a ring ends an assistant's hearing (with `--audio-capture`, off in every image), and what was told ends with the presenter | CON-T07 |
+| A paired phone that is lost (its link gone, or out of reach at the start, when the adapter comes back or when a person selects it) is paged again after 1, 2, 4 ... 60 s for ten minutes (`impl/Paging.hh`), never while another phone is connected, never a forgotten one, not one that refused | CON-T01 |
+| A lost link's contacts and recent calls stay in memory for two minutes (no read is answered meanwhile): the same phone back within them is not read anew before its ten minutes are over; after them they go | CON-T04's care |
 | SoundTo is ivx-audiod's `Route` (car or handset), only while the Call turn is granted; the state's `sound` is what the service last took (NONE: no phone's card). The presenter never calls `HandsfreeAudioCard.Connect` (oFono answers `NotAllowed` to anyone but WirePlumber, its audio agent) | revisor's ruling (a), step 6 |
 | Mute is ivx-audiod's, on the car's side (`CallMuteAsk`), only while the Call turn is granted: oFono 2.19's hands-free driver has no mute, `CallVolume.Muted` answers NotImplemented. `muted` in the state is the service's word alone. The mute ends with the turn; the driver's mute is said again at once whenever the turn is taken again during the call (the service restarted, the turn revoked or run out), and an unmuted driver says so when the service still mutes. The next call begins unmuted | ivx-image's reading, revisor's ruling, step 6 |
 | An earlier link's session is refused | spec CON-02 |
@@ -120,6 +123,9 @@ After a change of `nina/rules` or of the model: ivx-hmi's `plugins/build-rules` 
 | `android_auto_profile` | no Android Auto plugin: no profile; it listens: registered, bonded only; another paired phone's connection refused; the selected phone's handed over (its path, a socket that reaches the phone); the plugin gone: unregistered, back: registered; the phone forgotten: unregistered | |
 | `sound_never_connects_a_card` | SoundTo and a call never connect a card from the presenter | |
 | `old_session_refused` | an earlier link's session refused | |
+| `the_audio_service_is_told_of_a_ring` | with ivx-audiod's fixture: told at the start; a ring, the call and its end; anew after the service's restart; the presenter gone, the phase ends | |
+| `a_lost_phone_is_paged_again` | pages with growing pauses (a unit of 0.1 s), none while it is there or another phone is in use, none for a forgotten one | |
+| `a_short_break_keeps_the_book` | a link back at once reads nothing anew; lost for longer, contacts and calls go and are read again | |
 | `call_takes_the_call_role` | with ivx-audiod's fixture: a ring takes no turn; answered, the call's sound is heard (granted); hung up, not | |
 | `dialling_takes_the_call_role` | dialling and the far side's ring take the turn; the far side hangs up: given back | |
 | `sound_to_by_the_audio_service` | SoundTo routes by the service: no card NONE, car, handset; NONE asked is invalid; no card connected here; no call: refused, nothing routed | |

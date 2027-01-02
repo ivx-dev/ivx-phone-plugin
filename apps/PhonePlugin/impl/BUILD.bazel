@@ -30,6 +30,13 @@ cc_library(
     copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
 )
 
+# When a lost phone is paged again: the rules alone (tests/service:paging_test)
+cc_library(
+    name = "paging",
+    hdrs = ["Paging.hh"],
+    includes = [".."],
+)
+
 cc_library(
     name = "phone_state",
     hdrs = [
@@ -67,6 +74,7 @@ cc_library(
     ],
     deps = [
         ":names",
+        ":paging",
         "//:model",
         "//apps/PhonePlugin/lib:phone_lib",
     ],

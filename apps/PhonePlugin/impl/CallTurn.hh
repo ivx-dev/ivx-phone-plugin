@@ -1,3 +1,5 @@
+// What the phone's link is in, told to the audio service at each change (Phase: a ring or a call ends an assistant's
+// hearing, CON-T07), also at the start, and again when the service has come back; an unanswered word is said again.
 // The Call role's turn at the audio service (ivx-audiod's node port, IVX-IMP-003 step 6, revisor's ruling): asked while a
 // call is in progress (dialling, ringing at the other side, active or held), renewed while it lasts, given back when the
 // calls have ended; where the call is heard (Route: in the car or in the phone) and the call's mute on the car's side (Mute:
@@ -9,6 +11,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace phone {
 
@@ -19,6 +22,7 @@ public:
     using Clock = std::chrono::steady_clock;
     enum class State { None, Waiting, Granted };   // Waiting: pending, delayed or suspended
     enum class Routed { Ok, NoCard, Refused, Failed, NoAnswer };
+    enum class Phase { Quiet, Ringing, Active };   // Active: dialling too
     struct Asked {
         bool reached = false;    // false: no answer, nothing was done there
         uint64_t lease = 0;
@@ -36,19 +40,35 @@ public:
         virtual void release(uint64_t lease) = 0;
         virtual Routed route(Sound to) = 0;
         virtual Muted mute(bool on) = 0;
+        // The phase of the link `link`; `revision` grows with each word. false: no answer
+        virtual bool tell(Phase phase, uint64_t link, uint64_t revision) = 0;
     };
     static constexpr std::chrono::seconds Renew{10};   // a lease lives 30 s there
     static constexpr std::chrono::seconds Again{5};    // a denied or unanswered ask is asked again
 
     explicit CallTurn(Port& port) : port_(port) {}
 
+    // At each change of the phone's calls, and at each tick while busy(): what the link is in
+    void phase(Phase phase, uint64_t link, Clock::time_point now) {
+        const Word word{phase, link};
+        if (!want_ || !(*want_ == word)) next_tell_ = {};
+        want_ = word;
+        say(now);
+    }
     // At each change of the phone's calls, and at each tick while busy(): whether a call is in progress
     void calls(bool in_progress, Clock::time_point now);
-    void tick(Clock::time_point now) { calls(wanted_, now); }
+    void tick(Clock::time_point now) {
+        say(now);
+        calls(wanted_, now);
+    }
     // The service's word on a lease; another lease's is old
     void decided(uint64_t lease, State state);
-    // The service went away: it knows no lease of ours, the next tick asks again
-    void gone() { forget(); }
+    // The service went away: it knows no lease of ours and no phase, the next tick asks again
+    void gone() {
+        forget();
+        told_.reset();
+        next_tell_ = {};
+    }
     // Where the call is heard: Car or Handset, only while the turn is granted
     Routed sound(Sound to);
     // The call's mute on the car's side, only while the turn is granted; muted() is the service's word alone
@@ -57,9 +77,16 @@ public:
     Sound sound() const { return sound_; }
     bool muted() const { return muted_; }
     State state() const { return state_; }
-    bool busy() const { return wanted_ || state_ != State::None; }   // its tick is needed
+    // its tick is needed
+    bool busy() const { return wanted_ || state_ != State::None || (want_ && !(told_ && *told_ == *want_)); }
 
 private:
+    struct Word {
+        Phase phase;
+        uint64_t link;
+        bool operator==(const Word& o) const { return phase == o.phase && link == o.link; }
+    };
+    void say(Clock::time_point now);
     void forget() {   // the turn is over there, and its mute with it; the driver's wish stays while a call lasts
         state_ = State::None;
         lease_ = 0;
@@ -70,6 +97,9 @@ private:
     void granted();   // the turn has just been granted: the driver's mute said again
 
     Port& port_;
+    std::optional<Word> want_, told_;   // the link's phase, and what the service has answered to
+    uint64_t revision_ = 0;
+    Clock::time_point next_tell_{};
     bool wanted_ = false;
     State state_ = State::None;
     uint64_t lease_ = 0;

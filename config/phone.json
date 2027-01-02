@@ -4,11 +4,15 @@
     "phone_plugin": {
       "bus": "system",
       "contacts_again_s": 600,
+      "page_unit_ms": 1000,
+      "book_kept_ms": 120000,
       "aa_handoff": "/run/ivx-plugins/android-auto/bt-handoff"
     },
     "process": {
       "bus": "system",
       "contacts_again_s": 600,
+      "page_unit_ms": 1000,
+      "book_kept_ms": 120000,
       "aa_handoff": "/run/ivx-plugins/android-auto/bt-handoff"
     }
   },

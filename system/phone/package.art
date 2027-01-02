@@ -211,6 +211,8 @@ node atomic PhonePlugin {         // the presenter (the plugin convention names 
     params {
         bus: string = "system"                  // the D-Bus of BlueZ, oFono and obexd; tests give a private one's address
         contacts_again_s: uint32 = 600          // the contacts read again while connected (Godwit's ten minutes)
+        page_unit_ms: uint32 = 1000             // the unit of the pauses between pages of a lost phone (1, 2, 4 ... 60)
+        book_kept_ms: uint32 = 120000           // the contacts and calls of a lost link stay in memory this long
         aa_handoff: string = "/run/ivx-plugins/android-auto/bt-handoff"   // the Android Auto plugin's hand-over socket (revisor); "": no profile
     }
 }

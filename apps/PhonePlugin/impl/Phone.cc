@@ -20,6 +20,7 @@
 #include "impl/Phone.hh"
 
 #include "impl/Names.hh"
+#include "impl/Paging.hh"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -122,6 +123,8 @@ struct Phone::Impl {
     std::map<std::string, Device> devices;    // by path
     std::string selected;                      // device id
     std::set<std::string> connecting, declined;
+    Paging paging;                             // by path: the lost phones still paged
+    uint64_t page_timer = 0;
     sd_bus_message* pending = nullptr;         // an agent's request waiting for the person
     std::string pending_device;
     Pairing pairing = Pairing::Closed;
@@ -156,6 +159,7 @@ struct Phone::Impl {
     std::string obex_session, transfer, transfer_file, book;
     std::vector<std::string> steps;
     uint64_t transfer_timer = 0, again_timer = 0;
+    uint64_t kept_timer = 0;                   // the link is lost: what memory holds goes when it fires
     uint64_t file_serial = 0;
     bool in_memory = false;
 
@@ -334,7 +338,7 @@ struct Phone::Impl {
         bus->on_signal(kBluez, "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", [this](sd_bus_message* m) {
             const char* path = nullptr;
             if (sd_bus_message_read_basic(m, 'o', &path) < 0) return;
-            if (devices.erase(path)) { connecting.erase(path); declined.erase(path); pick_modem(); tell(); }
+            if (devices.erase(path)) { connecting.erase(path); declined.erase(path); paging.stop(path); pick_modem(); tell(); }
             if (adapter == path) { adapter.clear(); powered = false; tell(); }
         });
         bus->on_signal("", "org.freedesktop.DBus.Properties", "PropertiesChanged", [this](sd_bus_message* m) {
@@ -489,6 +493,7 @@ struct Phone::Impl {
         powered = false;
         devices.clear();
         connecting.clear();
+        paging.clear();
         agent_registered = false;
         if (pairing != Pairing::Closed) set_pairing(Pairing::Closed);
         pick_modem();
@@ -530,7 +535,7 @@ struct Phone::Impl {
         Device& d = devices[path];
         const bool was_paired = d.paired, was_connected = d.connected;
         device_props(d, p);
-        if (!was_connected && d.connected) declined.erase(path);
+        if (!was_connected && d.connected) { declined.erase(path); paging.stop(path); }
         if (!was_paired && d.paired) {
             // Trusted: the phone reconnects later without asking again (Godwit's)
             bus->set_property(kBluez, path, "org.bluez.Device1", "Trusted", Value{true});
@@ -540,23 +545,53 @@ struct Phone::Impl {
             }
         }
         pick_modem();
+        if (was_connected && !d.connected) { page(path); pump(); }   // lost
         tell();
     }
 
     // A paired phone in range again is asked for hands-free, as a car does; one that refused is left until it connects.
+    // A lost one is paged again with growing pauses (Paging.hh), never while another phone is in use. At the start and
+    // when the adapter comes back every paired phone counts as lost.
     void reconnect() {
-        if (!powered || pairing == Pairing::Open || pairing == Pairing::Confirm) return;
-        for (auto& [path, d] : devices) {
-            if (!d.paired || d.connected || connecting.count(path) || declined.count(path)) continue;
+        for (const auto& [path, d] : devices) page(path);
+        pump();
+    }
+    void page(const std::string& path) {
+        const auto it = devices.find(path);
+        if (it != devices.end() && it->second.paired && !it->second.connected && !declined.count(path)) paging.begin(path, ms());
+    }
+    static uint64_t ms() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    bool in_use_but(const std::string& path) {
+        for (const auto& [p, d] : devices) if (p != path && d.paired && d.connected) return true;
+        return false;
+    }
+    void pump() {
+        if (page_timer) { bus->cancel(page_timer); page_timer = 0; }
+        if (!powered || pairing == Pairing::Open || pairing == Pairing::Confirm) return;   // closing and power begin anew
+        for (const auto& path : paging.due(ms())) {
+            const auto it = devices.find(path);
+            if (it == devices.end() || !it->second.paired || it->second.connected || declined.count(path)) {
+                paging.stop(path);
+                continue;
+            }
+            if (connecting.count(path) || in_use_but(path)) { paging.paged(path, ms()); continue; }
             connecting.insert(path);
             const std::string p = path;
             bus->call(kBluez, p, "org.bluez.Device1", "ConnectProfile",
                       [](sd_bus_message* m) { return sd_bus_message_append(m, "s", kHfpAg); },
                       [this, p](const Reply& r) {
                           connecting.erase(p);
-                          if (!r.ok() && lower_contains(r.message, "refused")) declined.insert(p);
+                          if (!r.ok() && lower_contains(r.message, "refused")) { declined.insert(p); paging.stop(p); }
+                          else paging.paged(p, ms());
+                          pump();
                       },
                       30000);
+        }
+        if (const auto next = paging.next()) {
+            const uint64_t now = ms();
+            page_timer = bus->after(int(*next > now ? *next - now : 0), [this] { page_timer = 0; pump(); });
         }
     }
 
@@ -686,6 +721,7 @@ struct Phone::Impl {
             if (usable(p)) found = path;
         }
         if (found == modem) return;
+        const bool was_linked = !modem.empty();
         // The link changed: what was standing on the old one ended with it
         for (auto& [id, c] : calls) if (standing(c.state)) end(c, Ended::Link);
         modem = found;
@@ -701,9 +737,32 @@ struct Phone::Impl {
             const std::string address = it == modems.end() ? "" : (it->second.count("Serial") ? it->second.at("Serial").s() : "");
             if (address != book_of) forget_book();
             book_of = address;
-            sync(false);
+            if (!kept_back()) sync();
+        } else if (was_linked && !book_of.empty()) {
+            kept_timer = bus->after(int(cfg.book_kept_ms), [this] { kept_timer = 0; forget_book(); tell(); });
         }
         tell();
+    }
+
+    // The same phone back after a short break: what memory holds is whole and not read anew before its time
+    bool kept_back() {
+        if (!kept_timer) return false;
+        bus->cancel(kept_timer);
+        kept_timer = 0;
+        if (syncing || fn_contacts != Fn::Ready || fn_history != Fn::Ready) return false;
+        if (!again_timer) {   // its time came while the link was away
+            const auto age = std::chrono::steady_clock::now() - read_at;
+            if (age >= std::chrono::seconds(cfg.contacts_again_s)) return false;
+            again_later(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(cfg.contacts_again_s) - age).count());
+        }
+        return true;
+    }
+    void again_later(int64_t in_ms) {
+        if (again_timer) bus->cancel(again_timer);
+        again_timer = bus->after(int(in_ms), [this] {
+            again_timer = 0;
+            if (!modem.empty()) sync();
+        });
     }
 
     void refresh_calls() {
@@ -805,7 +864,7 @@ struct Phone::Impl {
 
     // ---- obexd: the contacts and the recent calls ---------------------------------------------------------------
     void obex_up() {
-        if (!book_of.empty() && !syncing) sync(true);
+        if (!book_of.empty() && !modem.empty() && !syncing) sync();
     }
 
     void obex_down() {
@@ -814,6 +873,7 @@ struct Phone::Impl {
     }
 
     void forget_book() {
+        if (kept_timer) { bus->cancel(kept_timer); kept_timer = 0; }
         if (syncing) finish("");
         contacts.clear();
         offer.forget();
@@ -842,7 +902,7 @@ struct Phone::Impl {
         }
     }
 
-    void sync(bool force) {
+    void sync() {
         if (book_of.empty() || syncing) return;
         if (!in_memory) { fn_contacts = fn_history = Fn::Failed; tell(); return; }
         const Device* d = device_by_address(book_of);
@@ -851,7 +911,6 @@ struct Phone::Impl {
             tell();
             return;
         }
-        (void)force;
         syncing = true;
         const uint64_t gen = ++sync_gen;
         steps = {"pb", "cch"};
@@ -1020,11 +1079,7 @@ struct Phone::Impl {
         ++sync_gen;
         read_at = std::chrono::steady_clock::now();
         // Read again while the phone is connected: a phone sends no word of a changed contact (Godwit's ten minutes)
-        if (again_timer) bus->cancel(again_timer);
-        again_timer = bus->after(int(std::min<uint32_t>(cfg.contacts_again_s, 86400)) * 1000, [this] {
-            again_timer = 0;
-            if (!modem.empty()) sync(true);
-        });
+        again_later(int64_t(std::min<uint32_t>(cfg.contacts_again_s, 86400)) * 1000);
         tell();
     }
 
@@ -1080,6 +1135,7 @@ struct Phone::Impl {
 
 Phone::Phone(Config config, std::function<void()> changed) : d(std::make_unique<Impl>()) {
     d->cfg = std::move(config);
+    d->paging = Paging(d->cfg.page_unit_ms);
     d->changed = std::move(changed);
     d->self = this;
     d->bus = std::make_unique<Bus>(d->cfg.bus, [this] { d->connected(); }, [this] { d->lost(); });
@@ -1466,7 +1522,7 @@ ContactPage Phone::contacts(uint32_t session, const std::string& query, uint32_t
         ContactPage out;
         if (x.modem.empty() || session != x.session || x.fn_contacts != Fn::Ready) { out.said = Said::Refused; return out; }
         // Opening the phone reads it again, when the last read is a minute old (Godwit's "when Phone opens")
-        if (from == 0 && !x.syncing && std::chrono::steady_clock::now() - x.read_at > std::chrono::minutes(1)) x.sync(true);
+        if (from == 0 && !x.syncing && std::chrono::steady_clock::now() - x.read_at > std::chrono::minutes(1)) x.sync();
         const auto digits = vcard::key(query);
         // A name as Nina's phone_find compares it (names::fold): "stefan" finds "Ștefan", "emile" "Émile"
         const auto name = names::fold(query);
@@ -1554,6 +1610,9 @@ Result Phone::select(const std::string& device) {
         for (const auto& [id, c] : x.calls) if (other && standing(c.state)) return x.refused("a call is on: the other phone after it");
         x.selected = device;
         x.pick_modem();
+        x.declined.erase(dv->path);   // a person asks: paged anew, if no other phone is in use
+        x.page(dv->path);
+        x.pump();
         x.tell();
         return Result{};
     }, kAsk).value_or(late());
@@ -1565,6 +1624,8 @@ Result Phone::forget(const std::string& device) {
         Device* dv = x.device_by_id(device);
         if (!dv || x.adapter.empty()) return done(Result{Said::NoSuch, "no such phone"});
         const std::string path = dv->path, address = dv->address;
+        x.declined.insert(path);   // never paged again
+        x.paging.stop(path);
         // What memory held of it goes at once, whatever BlueZ answers
         if (x.book_of == address) x.forget_book();
         if (x.selected == device) x.selected.clear();

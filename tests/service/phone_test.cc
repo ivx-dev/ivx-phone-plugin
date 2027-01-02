@@ -135,6 +135,12 @@ struct Rig {
         std::ofstream(config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << address
                               << "\", \"contacts_again_s\": 600, \"aa_handoff\": \"" << aa << "\"}}}\n";
     }
+    // The config with other times: the pauses between pages in `unit` ms, a lost link's memory kept `kept` ms.
+    void times(uint32_t unit, uint32_t kept) {
+        std::ofstream(config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << address
+                              << "\", \"contacts_again_s\": 600, \"aa_handoff\": \"" << aa << "\", \"page_unit_ms\": " << unit
+                              << ", \"book_kept_ms\": " << kept << "}}}\n";
+    }
     ~Rig() {
         if (client) sd_bus_flush_close_unref(client);
         cleanup();
@@ -289,8 +295,9 @@ struct Audio {
     pid_t pid = 0;
     int in = -1, out = -1;
     std::string seen;
+    bool log_too = false;   // its log in `seen` as well (node.phase); only for a short case, which reads it
 
-    explicit Audio(const std::string& d) : dir(d + "/audio") {
+    explicit Audio(const std::string& d, bool with_log = false) : dir(d + "/audio"), log_too(with_log) {
 #if defined(__aarch64__)
         const std::string arch = "/view/aarch64";
 #else
@@ -317,6 +324,7 @@ struct Audio {
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_adddup2(&fa, i[0], 0);
         posix_spawn_file_actions_adddup2(&fa, o[1], 1);
+        if (log_too) posix_spawn_file_actions_adddup2(&fa, o[1], 2);
         posix_spawn_file_actions_addclose(&fa, i[1]);
         posix_spawn_file_actions_addclose(&fa, o[0]);
         // --call-state: where a call's mute outlives the service's restart, as the product's does in /run/ivx
@@ -1536,9 +1544,110 @@ static void second_phone_takes_nothing_over() {
     CHECK(r.called("Hangup") == 1);
 }
 
+// CON-T07: the audio service is told of a ring at once, of a call, and of its end; also anew when it comes back, and the
+// phase ends when the presenter is gone.
+static void the_audio_service_is_told_of_a_ring() {
+    Rig r;
+    Audio a(r.dir, true);
+    r.up();
+    CHECK(a.wait_for("node.client phone", 0, 8000));   // said at the start
+    const uint32_t s = r.phone_connected();
+    size_t from = a.seen.size();
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(a.wait_for("node.phase ringing 28:", from, 5000));
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    const uint32_t id = r.call(r.now(), PHONE_INCOMING)->call;
+    from = a.seen.size();
+    CHECK(r.ask<PhoneAnswer>(on<PhoneAnswerAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(a.wait_for("node.phase active 28:", from, 5000));
+    from = a.seen.size();
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(a.wait_for("node.phase none", from, 5000));
+    r.doing("org.ofono", "{\"ring\": {}}");
+    CHECK(a.wait_for("node.phase ringing", from, 5000));
+    a.end();
+    sleep_ms(500);
+    a.start();   // it knows nothing: told again
+    CHECK(a.wait_for("node.phase ringing 28:", 0, 8000));
+    from = a.seen.size();
+    stop(r.presenter);
+    CHECK(a.wait_for("node.phase none", from, 8000));
+}
+
+static int pages(Rig& r) { return r.called("ConnectProfile"); }
+
+// CON-T01: a lost phone is paged again with growing pauses, not while another phone is in use, never a forgotten one.
+static void a_lost_phone_is_paged_again() {
+    Rig r;
+    r.times(100, 120000);   // pauses of 0.1, 0.2, 0.4 ... s
+    r.up();
+    r.phone_connected();
+    CHECK(pages(r) == 0);
+    r.doing("org.bluez", "{\"refuse_connect\": {}}");
+    r.doing("org.bluez", "{\"connect\": {\"on\": false}}");
+    sleep_ms(1000);
+    const int early = pages(r);
+    CHECK(early >= 3 && early <= 5);          // 0, 0.1, 0.3, 0.7
+    sleep_ms(1000);
+    CHECK(pages(r) - early <= 1);             // 1.5: the pauses grow
+    r.doing("org.bluez", "{\"refuse_connect\": {\"refuse\": false}}");
+    CHECK(r.until([](const PhoneState& s) { return s.devices_count == 1 && s.devices[0].connected; }, 8000));
+    const int back = pages(r);
+    sleep_ms(1000);
+    CHECK(pages(r) == back);                  // it is there
+    // Lost again while another phone is in use: no page
+    r.doing("org.bluez", "{\"phone\": {\"address\": \"00:00:5E:00:53:02\", \"alias\": \"Other\", \"paired\": true, \"connected\": true}}");
+    CHECK(r.until([](const PhoneState& s) { return s.devices_count == 2; }));
+    r.doing("org.bluez", "{\"connect\": {\"on\": false}}");
+    sleep_ms(1000);
+    CHECK(pages(r) == back);
+    r.doing("org.bluez", "{\"refuse_connect\": {}}");
+    r.doing("org.bluez", "{\"refuse_connect\": {\"address\": \"00:00:5E:00:53:02\"}}");
+    r.doing("org.bluez", "{\"connect\": {\"address\": \"00:00:5E:00:53:02\", \"on\": false}}");
+    CHECK(r.until([&](const PhoneState&) { return pages(r) > back + 2; }, 8000));   // the other gone: both are paged
+    // Forgotten: never again
+    for (const auto& name : {"Test phone", "Other"}) {
+        PhoneForgetAsk f{};
+        put(f.device, device_of(r.now(), name));
+        CHECK(r.ask<PhoneAnswer>(f).reason == PLUGIN_OK);
+    }
+    CHECK(r.until([](const PhoneState& s) { return s.devices_count == 0; }));
+    const int gone = pages(r);
+    sleep_ms(2000);
+    CHECK(pages(r) == gone);
+}
+
+// A link lost for a moment reads nothing anew; lost for longer, the book goes (CON-T04's care).
+static void a_short_break_keeps_the_book() {
+    Rig r;
+    r.times(1000, 2000);
+    r.up();
+    const uint32_t s = r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY && st.history == PHONE_READY; }));
+    sleep_ms(300);
+    const int pulls = r.called("PullAll");
+    r.doing("org.ofono", "{\"modem_gone\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.calls != PHONE_READY; }));
+    PhoneContactsAsk q{};
+    q.session = s;
+    q.count = 10;
+    CHECK(r.ask<PhoneContacts>(q).reason == PLUGIN_REFUSED);   // none is answered meanwhile
+    r.doing("org.ofono", "{\"modem\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.calls == PHONE_READY; }));
+    CHECK(r.now().contacts == PHONE_READY);
+    sleep_ms(2500);
+    CHECK(r.called("PullAll") == pulls && r.now().contacts == PHONE_READY);   // not read anew, and the timer is gone
+    r.doing("org.ofono", "{\"modem_gone\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_FUNCTION_UNSET && st.history == PHONE_FUNCTION_UNSET; }, 6000));
+    r.doing("org.ofono", "{\"modem\": {}}");
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY; }));
+    CHECK(r.called("PullAll") > pulls);
+}
+
 // CON-T01: a paired phone out of reach is paged again (when pairing closes), a forgotten one never.
 static void forget_stops_reconnect() {
     Rig r;
+    r.times(600000, 120000);   // the series' later pages are out of this case's time
     r.start_bus();
     r.start_standins();
     r.doing("org.bluez", "{\"phone\": {\"paired\": true, \"connected\": false, \"trusted\": true}}");
@@ -1703,6 +1812,9 @@ int main(int argc, char** argv) {
         {"nina_writes_no_name", nina_writes_no_name},
         {"second_phone_takes_nothing_over", second_phone_takes_nothing_over},
         {"forget_stops_reconnect", forget_stops_reconnect},
+        {"the_audio_service_is_told_of_a_ring", the_audio_service_is_told_of_a_ring},
+        {"a_lost_phone_is_paged_again", a_lost_phone_is_paged_again},
+        {"a_short_break_keeps_the_book", a_short_break_keeps_the_book},
         {"calls_without_contacts", calls_without_contacts},
         {"contacts_revoked", contacts_revoked},
         {"old_transfer_brings_nothing_back", old_transfer_brings_nothing_back},

@@ -72,6 +72,21 @@ public:
             default: return {CallTurn::Routed::Refused, r.reply.muted};
         }
     }
+    bool tell(CallTurn::Phase phase, uint64_t link, uint64_t revision) override {
+        if (!reach()) return false;
+        auto m = mine<CallPhaseAsk>();
+        put(m.service, Part);
+        put(m.role, Role);
+        m.phase = phase == CallTurn::Phase::Active    ? system_ivxaudio_CallPhase_CallPhase_CALL_ACTIVE
+                  : phase == CallTurn::Phase::Ringing ? system_ivxaudio_CallPhase_CallPhase_CALL_RINGING
+                                                      : system_ivxaudio_CallPhase_CallPhase_CALL_NONE;
+        m.link = link;
+        m.revision = revision;
+        const auto r = rt::call<FocusAnswer>(*ref_, m, 0, Answered);
+        if (r.tag != rt::CallTag::Reply || r.reply.reason == FOCUS(Reason, NO_ANSWER)) return false;
+        if (r.reply.reason != FOCUS(Reason, OK)) std::fprintf(stderr, "phone: the call's phase was refused: reason %d\n", int(r.reply.reason));
+        return true;
+    }
     CallTurn::Routed route(phone::Sound to) override {
         if (!reach()) return CallTurn::Routed::NoAnswer;
         auto m = mine<CallRouteAsk>();
@@ -127,9 +142,20 @@ bool calling(const phone::View& v) {
     return false;
 }
 
-// The Call turn follows the phone's calls, at each change and at each tick while it is busy
+// What the link is in: a call before a ring before nothing
+CallTurn::Phase phase_of(const phone::View& v) {
+    if (calling(v)) return CallTurn::Phase::Active;
+    for (const auto& c : v.active)
+        if (c.state == phone::CallState::Incoming || c.state == phone::CallState::Waiting) return CallTurn::Phase::Ringing;
+    return CallTurn::Phase::Quiet;
+}
+
+// The phase and the Call turn follow the phone's calls, at each change and at each tick while they are busy
 void follow(PhonePlugin& node, PhonePluginState& s) {
-    s.turn->calls(calling(s.phone->now()), std::chrono::steady_clock::now());
+    const phone::View v = s.phone->now();
+    const auto now = std::chrono::steady_clock::now();
+    s.turn->phase(phase_of(v), v.session, now);   // first: her hearing ends before the call takes its turn
+    s.turn->calls(calling(v), now);
     if (s.turn->busy() && !s.ticking) {
         s.ticking = true;
         rt::process_timers().send_after(TickMs, node, "turn");
@@ -208,6 +234,8 @@ void PhonePlugin::init(PhonePluginState& s) {
     phone::Config c;
     c.bus = params.str("bus", "system");
     c.contacts_again_s = params.u32("contacts_again_s", 600);
+    c.page_unit_ms = params.u32("page_unit_ms", 1000);
+    c.book_kept_ms = params.u32("book_kept_ms", 120000);
     c.aa_handoff = params.str("aa_handoff", "");   // the Android Auto plugin's IVX_AA_BT_HANDOFF
     // obexd writes the vCards into the plugin's RuntimeDirectory (tmpfs, IVX-IMP-003 v0.2 section 5)
     const char* runtime = std::getenv("RUNTIME_DIRECTORY");
@@ -225,6 +253,7 @@ void PhonePlugin::init(PhonePluginState& s) {
     s.nina = std::make_unique<ivx::plugin::Attach>(ivx::plugin::Peer::Nina, me);
     s.audio = std::make_unique<AudioPort>(*this, s.start);
     s.turn = std::make_unique<CallTurn>(*s.audio);
+    ::theia::runtime::post_info(*this, "turn");   // the phase is said at the start
 }
 
 
