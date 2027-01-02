@@ -240,6 +240,7 @@ CONTROLS = [
      '', 'a ring is no phase'),
     ('turn.phase_said_at_each_change', 'CallTurn.cc', '(told_ && *told_ == *want_) || ', '', 'the phase is said again and again'),
     ('turn.phase_said_until_answered', 'CallTurn.cc', '++revision_)) {', '++revision_) || true) {', 'an unanswered word counts as said'),
+    ('turn.phase_said_until_answered', 'CallTurn.cc', 'std::min(2 * tell_pause_, LongestPause)', 'FirstPause', 'an audio service that never answers is asked every second'),
     ('turn.phase_said_again_after_the_service', 'CallTurn.hh', '        forget();\n        told_.reset();', '        forget();',
      'a service that came back is not told'),
     ('a_lost_phone_is_paged_again', 'Phone.cc', 'if (was_connected && !d.connected) { page(path); pump(); }', '(void)was_connected;',

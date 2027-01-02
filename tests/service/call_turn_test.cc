@@ -299,26 +299,23 @@ void phase_said_at_each_change() {
     CHECK((p.said == std::vector<std::string>{"quiet 0", "ringing 3", "active 3", "quiet 3"}) && !t.busy());
 }
 
-// Unanswered: said again, a second later while it rings, 5 s later when quiet, and at once on a change
+// Unanswered: said again after growing pauses, and at once on a change
 void phase_said_until_answered() {
     using P = CallTurn::Phase;
     Port p;
     CallTurn t(p);
     p.answers = false;
-    t.phase(P::Quiet, 0, at(0));
+    for (int ms = 0; ms < 600000; ms += 250) ms ? t.tick(at(ms)) : t.phase(P::Quiet, 0, at(0));
     CHECK(t.busy());
-    t.tick(at(4000));
-    CHECK(p.count("quiet 0") == 1);
-    t.tick(at(5000));
-    CHECK(p.count("quiet 0") == 2);
-    t.phase(P::Ringing, 1, at(5100));   // at once
+    CHECK(p.count("quiet 0") == 15);   // at 0, 1, 3, 7, 15, 31, 63 s, then once a minute
+    t.phase(P::Ringing, 1, at(600000));   // at once
     CHECK(p.count("ringing 1") == 1);
-    t.tick(at(5600));
+    t.tick(at(600500));
     CHECK(p.count("ringing 1") == 1);
     p.answers = true;
-    t.tick(at(6100));
+    t.tick(at(601000));
     CHECK(p.count("ringing 1") == 2 && !t.busy());
-    t.tick(at(60000));
+    t.tick(at(660000));
     CHECK(p.count("ringing 1") == 2);
 }
 

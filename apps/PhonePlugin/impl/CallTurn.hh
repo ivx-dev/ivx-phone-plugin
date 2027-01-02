@@ -51,7 +51,7 @@ public:
     // At each change of the phone's calls, and at each tick while busy(): what the link is in
     void phase(Phase phase, uint64_t link, Clock::time_point now) {
         const Word word{phase, link};
-        if (!want_ || !(*want_ == word)) next_tell_ = {};
+        if (!want_ || !(*want_ == word)) tell_at_once();
         want_ = word;
         say(now);
     }
@@ -67,7 +67,7 @@ public:
     void gone() {
         forget();
         told_.reset();
-        next_tell_ = {};
+        tell_at_once();
     }
     // Where the call is heard: Car or Handset, only while the turn is granted
     Routed sound(Sound to);
@@ -86,6 +86,11 @@ private:
         uint64_t link;
         bool operator==(const Word& o) const { return phase == o.phase && link == o.link; }
     };
+    static constexpr std::chrono::seconds FirstPause{1}, LongestPause{60};
+    void tell_at_once() {
+        next_tell_ = {};
+        tell_pause_ = FirstPause;
+    }
     void say(Clock::time_point now);
     void forget() {   // the turn is over there, and its mute with it; the driver's wish stays while a call lasts
         state_ = State::None;
@@ -100,6 +105,7 @@ private:
     std::optional<Word> want_, told_;   // the link's phase, and what the service has answered to
     uint64_t revision_ = 0;
     Clock::time_point next_tell_{};
+    std::chrono::seconds tell_pause_ = FirstPause;
     bool wanted_ = false;
     State state_ = State::None;
     uint64_t lease_ = 0;

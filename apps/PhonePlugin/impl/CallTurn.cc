@@ -1,9 +1,12 @@
 // The Call role's turn (CallTurn.hh). Apache-2.0.
 #include "impl/CallTurn.hh"
 
+#include <algorithm>
+
 namespace phone {
 
-// Unanswered: again in a second while a phone rings or calls, else in a while.
+// Unanswered: again after growing pauses, a second to a minute; a change, or the service come back, begins anew. One that
+// does not know the operation never answers, and each asking holds this thread until it is given up.
 void CallTurn::say(Clock::time_point now) {
     if (!want_ || (told_ && *told_ == *want_) || now < next_tell_) return;
     if (port_.tell(want_->phase, want_->link, ++revision_)) {
@@ -11,7 +14,8 @@ void CallTurn::say(Clock::time_point now) {
         return;
     }
     told_.reset();
-    next_tell_ = now + (want_->phase == Phase::Quiet ? Again : std::chrono::seconds{1});
+    next_tell_ = now + tell_pause_;
+    tell_pause_ = std::min(2 * tell_pause_, LongestPause);
 }
 
 void CallTurn::calls(bool in_progress, Clock::time_point now) {
