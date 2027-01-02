@@ -1,0 +1,86 @@
+# What is checked: ivx-hmi's .github/workflows/plugin.yml, with the view in that checkout's rig; then the controls, each of which breaks one
+# place of the plugin, and its case must fail.
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ivx-dev/ivx-hmi/.github/workflows/plugin.yml@cac147813332f2e9fc5d603cb24692463f94d303  # PIN_IVX_HMI: the check itself, and what the plugin is built with
+    with:
+      plugins: phone
+      packages: dbus-daemon python3-gi
+      checks: |
+        diff <(scripts/names_table.py | tail -n +2) <(tail -n +2 apps/PhonePlugin/impl/NamesTable.hh)  # the first line names the Unicode of the Python that made it
+        [ -z "$(scripts/bazel query 'attr(tags, manual, kind("_test rule", //...))')" ]  # //... leaves such a test out, and nothing here says so
+        tests/view/run
+      generate: |
+        ln -s "$IVX_HMI/plugins/common/system/ivx_plugin" system/ivx_plugin  # plugins/generate fetches it
+        ln -s "$IVX_HMI/audiod/node/model" system/ivxaudio  # the audio service's node port
+        ln -s "$PWD" "$IVX_HMI/plugins/phone"
+        "$IVX_HMI/plugins/generate" plugins/phone
+        rm system/ivx_plugin system/ivxaudio
+      skipped: |
+        a real phone, BlueZ, oFono and obexd: the tests have stand-ins of them
+  controls:
+    needs: check  # for what it built: a failure there hides nothing here
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/4, 2/4, 3/4, 4/4]
+    concurrency:
+      group: controls-${{ github.ref }}-${{ matrix.part }}
+      cancel-in-progress: true
+    env:
+      IVX_WORKSPACE: ${{ github.workspace }}/work
+      IVX_BAZEL_HOME_RC: 1  # ~/.bazelrc is written below
+      IVX_HMI: ${{ github.workspace }}/ivx-hmi
+      PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: plugin
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # as ivx-hmi's plugin.yml, and what follows
+        with: {path: plugin, persist-credentials: false}
+      - name: What the tests need of Ubuntu, TIPC, and the ivx-hmi of the check above
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends protobuf-compiler cmake ninja-build g++ dbus-daemon python3-gi
+          sudo modprobe tipc
+          git clone -q --filter=blob:none https://github.com/ivx-dev/ivx-hmi.git "$IVX_HMI"
+          git -C "$IVX_HMI" checkout -q "$(sed -n 's|.*/plugin.yml@\([0-9a-f]*\) .*|\1|p' .github/workflows/check.yml)"
+          git -C "$IVX_HMI" remote set-url --push origin none
+      - name: Bring back what the check built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-disk
+          key: bazel-
+      - name: The tests, as they are
+        id: unbroken
+        run: |
+          echo "common --disk_cache=$RUNNER_TEMP/bazel-disk --remote_download_outputs=all" > ~/.bazelrc
+          echo "common --override_module=ivx_hmi=$IVX_HMI --override_module=screen=$IVX_HMI/plugins/screen" >> .bazelrc
+          scripts/bazel mod deps --lockfile_mode=update > /dev/null
+          scripts/bazel test //tests/service/...
+          tests/view/run //tests/node-plugin:phone_pictures
+      - name: The presenter's controls
+        run: python3 -I tests/service/controls.py 2>&1 | tee -a "$RUNNER_TEMP/controls.log"
+      - name: The view's controls
+        if: ${{ !cancelled() && steps.unbroken.outcome == 'success' }}
+        run: python3 -I tests/view/controls.py 2>&1 | tee -a "$RUNNER_TEMP/controls.log"
+      - name: Which hold
+        if: always()
+        run: |
+          {
+            echo "Controls, part $PART: a fault is put in, and its case must fail."
+            printf '\n| Fault | Result |\n|---|---|\n'
+            sed -nE 's/^(fails, as it must|PASSES|DOES NOT BUILD|WRONG):? (.*)$/| \2 | \1 |/p' "$RUNNER_TEMP/controls.log"
+          } >> "$GITHUB_STEP_SUMMARY"

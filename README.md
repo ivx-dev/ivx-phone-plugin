@@ -22,8 +22,11 @@ the stand-ins of BlueZ, oFono and obexd (`tests/standins`, Python with the syste
 the presenter, and asks the presenter over TIPC as the view would. Nothing touches the system bus or a session bus.
 One case: `--test_env=PHONE_CASE=<case>`.
 
-The controls are run by hand, not in CI: `tests/service/controls.py` breaks one place of the presenter per case and the
+The controls: `tests/service/controls.py` breaks one place of the presenter per case and the
 case must fail (`controls: all hold`). It rebuilds once per control. `tests/standins` has its own tests and controls.
+
+On every push and pull request GitHub runs all of these and the view's (below), with their controls, against one commit of ivx-hmi, `plugin.yaml`, what Nina reads,
+and whether the generated files are as made ([the check](.github/workflows/check.yml); each run's summary names what did not run).
 
 ## The view and its pictures
 
@@ -40,10 +43,10 @@ updated first. While a call rings or runs the view says `holds`: Android Auto's 
 phone's page is open.
 
 The pictures are taken by ivx-hmi's IVI Core host (`tests/node-plugin`), with the presenter on a private bus with the
-stand-ins: apply `tests/view/ivx-hmi.patch` to an ivx-hmi tree beside this one, put `tests/view/phone_pictures.cpp` in
-`tests/node-plugin/own/`, then `scripts/bazel test //tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
-of six moments (no phone, idle, a ring, a call, ended, contacts), and the phones' page and the question of a phone that pairs, in the test's outputs. Its controls:
-`IVX_HMI=<that tree> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
+stand-ins: `IVX_HMI=<a checkout of ivx-hmi that cannot push> tests/view/run` puts `tests/view/ivx-hmi.patch` and `tests/view/phone_pictures.cpp`
+there and runs `//tests/node-plugin:phone_pictures`: the card, 455, 910 and 1280 by 400
+of six moments (no phone, idle, a ring, a call, ended, contacts), and the phones' page and the question of a phone that pairs, in the test's outputs. Its controls, after that:
+`IVX_HMI=<the same> tests/view/controls.py`. The patch also puts the phone in ivx-hmi's general plugin check, which gives
 every plugin a system bus of the test's own with nothing on it (ivx-hmi's PL-10).
 
 ## Nina's part
