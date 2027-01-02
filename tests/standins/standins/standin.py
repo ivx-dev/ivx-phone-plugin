@@ -5,7 +5,7 @@ reads it (hmi/src/ofono.cpp, bluez.cpp, phonebook.cpp at c63285a), so that each 
 the bus not up yet, a daemon that comes late, the modem gone during a call, a page refused, a pairing cancelled, a
 ring, an answer, a hang-up by the far side.
 
-    python3 standin.py --address unix:path=DIR/bus --serve ofono,bluez,obex [--after SECONDS] [--break CASE...]
+    python3 standin.py --address unix:path=DIR/bus --serve ofono,bluez,obex [--after SECONDS] [--settling N] [--break CASE...]
 
 Each daemon has its own connection (its own unique name), as the real ones do, and an object of the tests' own:
 /org/ivx/test/Standin, interface org.ivx.test.Standin, on its daemon's name:
@@ -202,6 +202,10 @@ def typed(iface, prop, value):
 
 # --- one daemon: its connection, its objects, the dispatch of the calls it gets --------------------------------------
 
+settling = 0    # --settling
+SETTLING = ("RegisterAgent", "GetManagedObjects", "GetModems")    # the first calls a client makes of a daemon
+
+
 class Daemon:
     name = ""
 
@@ -209,6 +213,7 @@ class Daemon:
         self.address = address
         self.conn = None
         self.held = []        # invocations never to be answered
+        self.refused = {}     # member -> how often it was refused while settling
         self.objects = {}     # path -> {iface: {prop: Variant}} for the interfaces with D-Bus properties, else {}
         self.ids = {}         # path -> [registration ids]
 
@@ -262,6 +267,11 @@ class Daemon:
         if iface != "org.ivx.test.Standin":
             record(iface=iface, member=member, path=path, args=plain(args), sender=sender)
         handler = getattr(self, f"on_{iface.rsplit('.', 1)[-1]}_{member}", None)
+        # A daemon that still settles: its name is owned and its objects are not there yet. Counted, not timed.
+        if member in SETTLING and self.refused.get(member, 0) < settling:
+            self.refused[member] = self.refused.get(member, 0) + 1
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownObject", "not there yet")
+            return
         try:
             if handler is None:
                 out = None   # a method of the interface this stand-in does nothing with: an empty answer
@@ -1100,12 +1110,15 @@ def main():
     a.add_argument("--serve", default="bluez,ofono,obex")
     a.add_argument("--after", type=float, default=0, help="own the names this many seconds late (a daemon comes late)")
     a.add_argument("--break", dest="breaks", action="append", default=[], choices=sorted(BREAKS))
+    a.add_argument("--settling", type=int, default=0, help="refuse each daemon's first calls this often (it still settles)")
     o = a.parse_args()
     if "guard" in o.breaks:
         sys.exit(0)    # the control of the guard: as if it had gone on, and it never connects anywhere
     if "/run/dbus/system_bus_socket" in o.address or o.address == os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         sys.exit("standin: not on the system bus nor the person's session bus: give a private bus (privbus.py)")
     broken.update(o.breaks)
+    global settling
+    settling = o.settling
     loop = GLib.MainLoop()
     daemons = [DAEMONS[n](o.address) for n in o.serve.split(",") if n]
 

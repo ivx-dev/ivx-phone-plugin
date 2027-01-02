@@ -9,7 +9,7 @@ A scratch tree until `ivx-dev/ivx-phone-plugin` exists; then it moves there unde
 | File | What |
 |---|---|
 | `standins/privbus.py` | the private bus: `PrivateBus(folder)`, or `python3 privbus.py DIR` (prints its address) |
-| `standins/standin.py` | the three daemons: `--address ADDR --serve bluez,ofono,obex [--after S] [--break CASE]` |
+| `standins/standin.py` | the three daemons: `--address ADDR --serve bluez,ofono,obex [--after S] [--settling N] [--break CASE]` |
 | `standins/vcards/` | a phonebook and recent calls, made up: invented names, `+1-555-01xx` (two Adas, for a choice) |
 | `tests/test_standins.py` | the stand-ins' own tests: each case below played and seen from a client |
 | `tests/controls.py` | each test with the behaviour it checks turned off (`--break`) must fail |
@@ -36,6 +36,7 @@ Each daemon has `/org/ivx/test/Standin`, interface `org.ivx.test.Standin`: `Do(s
 | Godwit's case | Played by |
 |---|---|
 | the bus not up yet | the test starts the presenter before `PrivateBus.start()` |
+| a daemon that still settles | `--settling N`: its first calls (`RegisterAgent`, `GetManagedObjects`, `GetModems`) are answered `UnknownObject` N times each, counted and not timed |
 | a daemon that comes late | `--after SECONDS`: the names are owned that late (it prints `started`, then `ready`) |
 | a ring, a call waiting | oFono `{"ring": {"number", "name"}}`: incoming, or waiting when another call is on |
 | an answer | the presenter's `VoiceCall.Answer`: active, with StartTime |

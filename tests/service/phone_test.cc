@@ -431,10 +431,12 @@ static void bus_does_not_answer() {
 static void daemons_come_late() {
     Rig r;
     r.start_bus();
-    r.start_standins({"--after", "1.0"});
+    r.start_standins({"--after", "1.0", "--settling", "3"});
     r.start_presenter();
     CHECK(r.now().calls == PHONE_FUNCTION_UNSET);
-    CHECK(r.until([&](const PhoneState&) { return r.called("RegisterAgent") == 1; }, 6000));
+    // Each first call is refused three times, whatever the machine's speed: only a presenter that tries again gets past
+    CHECK(r.until([&](const PhoneState&) { return r.called("RequestDefaultAgent") == 1; }, 10000));
+    CHECK(r.called("RegisterAgent") >= 4);
     r.phone_connected();
 }
 
