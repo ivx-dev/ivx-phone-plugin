@@ -1,0 +1,16 @@
+#!/bin/sh
+# The view in ivx-hmi's rig, where IVI Core loads it: the check that every plugin has, and the view's pictures.
+#   IVX_HMI=<checkout of ivx-hmi that cannot push> tests/view/run [TARGET...]
+# It writes ivx-hmi.patch and phone_pictures.cpp into that checkout, each time anew. TARGET: both tests, or as `bazel test` takes them.
+# For a checkout of one's own: git -C <it> remote set-url --push origin none
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+plugin=$(cd "$here/../.." && pwd)
+cd "${IVX_HMI:?IVX_HMI: a checkout of ivx-hmi that cannot push}"
+case $(git remote get-url --push origin) in *github.com*) echo "$IVX_HMI can push to GitHub: these files are not its own" >&2; exit 2 ;; esac
+git checkout -q -- .bazelignore MODULE.bazel tests/node-plugin/BUILD.bazel
+git apply "$here/ivx-hmi.patch"
+sed -i "s|path = \"../ivx-phone-plugin\"|path = \"$plugin\"|" MODULE.bazel
+cp "$here/phone_pictures.cpp" tests/node-plugin/own/
+[ $# -gt 0 ] || set -- //tests/node-plugin:phone_test //tests/node-plugin:phone_pictures
+scripts/bazel test --lockfile_mode=update "$@"
