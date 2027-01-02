@@ -1,4 +1,4 @@
-form: 2   # of nina/, as the specification of her plugins counts them (8.11); an older Nina says that she is too old
+form: 4   # of nina/, as the specification of her plugins counts them (8.11); an older Nina says that she is too old
 # Nina's tools of the phone (IVX-IMP-003 v0.1 section 3, v0.2 section 8): each is one operation of
 # system.phone.PhoneControl, named by its two messages. Her state (PhoneLineState) has no name and no number in it.
 # Not here: phone_hang_up (she does not listen during a call); phone_answer and phone_decline (they wait for CallWord).
@@ -7,12 +7,12 @@ tools:
   - name: phone_now
     request: PhoneLineNow
     reply: PhoneLineState
-    description: "Whether a phone is connected, somebody calls or a call is on; its signal and battery (0 to 5, -1 not known); whether its contacts can be read; what became of your last dial. It names nobody."
+    description: "Whether a phone is connected, somebody calls or a call is on; its signal and battery (0 to 5, -1 not known); whether its contacts can be read; what became of your last dial."
     deadline_ms: 1000
   - name: phone_find
     request: PhoneFind
     reply: PhoneFound
-    description: "Look a name, or a part of it, up in the phone's contacts: at most five matches, with the kinds of number each has, and `total`, how many there are. It calls nobody."
+    description: "Look a name, or a part of it, up in the phone's contacts: at most five matches with their kinds of number, and `total`. It calls nobody."
     fields:
       name: {required: true, description: "as they said it"}
       with_numbers: {description: "true only if they asked for the number itself"}
@@ -20,12 +20,6 @@ tools:
   - name: phone_call
     request: PhoneCallTo
     reply: PhoneCalled
-    description: "Call one contact, or a number that they said. It dials once, and only when one contact and one number fit; else it dials nothing, and `matches` has what to ask. Dialled is not answered."
-    fields:
-      name: {description: "as they said it; one chosen from `matches`: as written there"}
-      label: {description: "mobile, home, work or other, if they said which"}
-      number: {description: "one they said themselves, digit by digit; never one that you know or guess"}
-      chosen: {description: "true only after PHONE_WHY_SEVERAL, when you asked and they named this one of `matches`"}
     deadline_ms: 3000                           # the phone's first word on the dial comes within 2 s, or later in the state
     sent: &dialled                              # the answer is not the end of it: the state is
       while: {dialled: [PhoneDialled_PHONE_DIALLED_ASKED]}
@@ -37,6 +31,16 @@ tools:
   - name: phone_redial
     request: PhoneRedial
     reply: PhoneCalled
-    description: "Call the last number called again, only when they ask for that. Whose it is, it does not say."
     deadline_ms: 3000
     sent: *dialled
+together:   # her voice has these as one tool; each is still its own deed to her rules
+  - name: phone_dial
+    description: "Call somebody. It dials once."
+    by: what
+    of: {call: phone_call, redial: phone_redial}
+    fields:
+      what: {description: "call: one contact, or a number that they said; in doubt it dials nothing, and `matches` has what to ask. redial: the last number again, only when they ask for that"}
+      name: {description: "as they said it; one chosen from `matches`: as written there"}
+      label: {description: "mobile, home, work or other, if they said which"}
+      number: {description: "one they said themselves, digit by digit; never one that you know or guess"}
+      chosen: {description: "true only after PHONE_WHY_SEVERAL, when you asked and they named this one of `matches`"}
