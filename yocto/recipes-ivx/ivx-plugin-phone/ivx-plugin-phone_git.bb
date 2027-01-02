@@ -1,6 +1,7 @@
 SUMMARY = "The phone in the car: calls, contacts and recent calls; process and view"
 HOMEPAGE = "https://github.com/ivx-dev/ivx-phone-plugin"
-LICENSE = "Apache-2.0"
+# Parts of its presenter are ported from TrailCurrent Godwit (MIT, NOTICE).
+LICENSE = "Apache-2.0 & MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 PV = "0.1+git"
 
