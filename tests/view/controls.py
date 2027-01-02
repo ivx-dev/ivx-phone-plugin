@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The picture test's controls: one fault in the phone's view at a time; ivx-hmi's phone_pictures must fail.
 
-    IVX_HMI=<ivx-hmi with ivx-hmi.patch> tests/view/controls.py [WORDS OF A FAULT...]
+    IVX_HMI=<ivx-hmi, as tests/view/run leaves it> tests/view/controls.py [WORDS OF A FAULT...]
+    PART=2/4 IVX_HMI=... tests/view/controls.py     the second of four parts, as GitHub runs them beside each other
 """
 import os, pathlib, subprocess, sys
 P = pathlib.Path(__file__).resolve().parents[2]
@@ -38,6 +39,8 @@ C = [
      "the recent calls beside the phones"),
 ]
 wrong = 0
+part, parts = map(int, os.environ.get("PART", "1/1").split("/"))
+C = C[part - 1::parts]
 if sys.argv[1:]:
     C = [c for c in C if any(word in c[3] for word in sys.argv[1:])]
 for name, old, new, what in C:

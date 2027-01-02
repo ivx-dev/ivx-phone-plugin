@@ -2,10 +2,11 @@
 """The presenter's controls: each case of phone_test, with the behaviour it checks broken in the presenter, must fail.
 
     tests/service/controls.py [CASE...]          (BAZEL=<bazel> to name the binary; scripts/bazel by default)
+    PART=2/4 tests/service/controls.py           the second of four parts, as GitHub runs them beside each other
 
 Each control changes one place of apps/PhonePlugin/impl in the working tree, runs the one case under Bazel, and puts the
 file back as it was, whatever happens. It refuses to start when that directory has changes of its own: commit them first.
-Not for CI: it rebuilds the presenter once per control (some minutes in all).
+It rebuilds the presenter once per control.
 """
 import os
 import pathlib
@@ -245,7 +246,8 @@ def main():
     if dirty.strip():
         sys.exit("controls: apps/PhonePlugin/impl has changes of its own; commit them first")
     wrong = 0
-    for case, name, old, new, what in CONTROLS:
+    part, parts = map(int, os.environ.get("PART", "1/1").split("/"))
+    for case, name, old, new, what in CONTROLS[part - 1::parts]:
         if only and case not in only:
             continue
         f = IMPL / name
