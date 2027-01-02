@@ -669,17 +669,21 @@ struct Phone::Impl {
 
     // The selected phone's hands-free modem, or else the first that is online and can make calls (Godwit's choice)
     void pick_modem() {
-        std::string found;
         const Device* sel = selected.empty() ? nullptr : device_by_id(selected);
-        for (const auto& [path, p] : modems) {
+        const auto usable = [&](const Props& p) {
             auto get = [&](const char* k) { auto it = p.find(k); return it == p.end() ? Value{} : it->second; };
             const auto ifs = get("Interfaces").strings();
             if (get("Type").s() != "hfp" || !get("Online").b() ||
                 std::find(ifs.begin(), ifs.end(), "org.ofono.VoiceCallManager") == ifs.end())
-                continue;
-            if (sel && get("Serial").s() != sel->address) continue;
-            found = path;
-            break;
+                return false;
+            return !sel || get("Serial").s() == sel->address;
+        };
+        std::string found;
+        // The modem in use stays while it serves: another phone takes nothing over, its calls least of all (CON-T01)
+        if (const auto it = modems.find(modem); it != modems.end() && usable(it->second)) found = modem;
+        for (const auto& [path, p] : modems) {
+            if (!found.empty()) break;
+            if (usable(p)) found = path;
         }
         if (found == modem) return;
         // The link changed: what was standing on the old one ended with it
@@ -862,6 +866,8 @@ struct Phone::Impl {
                       if (!r.ok() || sd_bus_message_read_basic(r.m, 'o', &s) < 0) {
                           const Fn f = r.ok() ? Fn::Failed : refused_or_failed(r.error, r.message);
                           fn_contacts = fn_history = f;
+                          drop_book("pb");
+                          drop_book("cch");
                           finish("session");
                           return;
                       }
@@ -961,7 +967,18 @@ struct Phone::Impl {
         transfer_file.clear();
     }
 
+    // Refused or not read: what was held of it goes, so that no name comes from a book taken back (CON-T04)
+    void drop_book(const std::string& b) {
+        if (b == "pb") {
+            contacts.clear();
+            offer.forget();
+        } else {
+            recents.clear();
+        }
+    }
+
     void book_failed(const std::string& b, Fn f) {
+        drop_book(b);
         (b == "pb" ? fn_contacts : fn_history) = f;
         tell();
     }
@@ -1531,6 +1548,10 @@ Result Phone::select(const std::string& device) {
         auto& x = *d;
         Device* dv = x.device_by_id(device);
         if (!dv || !dv->paired) return Result{Said::NoSuch, "no such paired phone"};
+        // A switch waits for the call to end (IVX-CON 3.1)
+        const auto link = x.modems.find(x.modem);
+        const bool other = link == x.modems.end() || !link->second.count("Serial") || link->second.at("Serial").s() != dv->address;
+        for (const auto& [id, c] : x.calls) if (other && standing(c.state)) return x.refused("a call is on: the other phone after it");
         x.selected = device;
         x.pick_modem();
         x.tell();

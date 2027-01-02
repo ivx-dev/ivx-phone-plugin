@@ -958,11 +958,11 @@ class Obex(Daemon):
                  "Size": len(text.encode()), "Transferred": 0, "Filename": target}
         self.export(t, {"org.bluez.obex.Transfer1": {k: typed("org.bluez.obex.Transfer1", k, v)
                                                      for k, v in props.items()}})
-        fail = "transfer" in self.refused and "page_refused" not in broken
 
         def run():
             if t not in self.objects:
                 return False
+            fail = "transfer" in self.refused and "page_refused" not in broken   # said also while it runs
             self.change(t, "org.bluez.obex.Transfer1", Status="active")
             if fail:
                 self.change(t, "org.bluez.obex.Transfer1", Status="error")
@@ -998,6 +998,11 @@ class Obex(Daemon):
             self.refused.pop(at, None)
         else:
             self.refused[at] = error
+        return {}
+
+    def do_slow(self, ms=1000):
+        """From queued to complete in this long."""
+        self.delay = ms
         return {}
 
     def do_book(self, book="pb", vcards=""):

@@ -529,6 +529,7 @@ static void dial_refused() {
 }
 
 // A Dial the phone never answers: settled by asking the phone (GetCalls), never by dialling again.
+// CON-T02: no retry on an uncertain dial (tests/GATE.md)
 static void dial_unconfirmed() {
     Rig r;
     r.up();
@@ -560,6 +561,7 @@ static void dial_answer_lost() {
 }
 
 // Godwit: the modem gone during a call, with no CallRemoved: the call ends, its reason the link.
+// CON-T07: the phone's link lost during a call (tests/GATE.md)
 static void modem_gone_during_a_call() {
     Rig r;
     r.up();
@@ -642,6 +644,7 @@ static void contacts_never_on_disk() {
 }
 
 // Godwit: a phone refusing the phonebook. At the session: REFUSED; a transfer that fails: FAILED.
+// CON-T04: the refusal at the start (tests/GATE.md)
 static void page_refused() {
     {
         Rig r;
@@ -661,6 +664,7 @@ static void page_refused() {
 }
 
 // Forget: the bond, and what memory held of the phone.
+// CON-T01: forget (tests/GATE.md)
 static void forget_drops_memory() {
     Rig r;
     r.up();
@@ -681,6 +685,7 @@ static void forget_drops_memory() {
 }
 
 // Pairing opens only while parked; the phone's six digits are shown; Yes pairs; the paired phone is Trusted.
+// CON-T01: pair (tests/GATE.md)
 static void pairing_only_parked() {
     Rig r;
     r.up();
@@ -712,6 +717,7 @@ static void pairing_only_parked() {
 }
 
 // Godwit: a pairing cancelled. The phone gives up: FAILED; a Yes after that changes nothing.
+// CON-T01: cancel (tests/GATE.md)
 static void pairing_cancelled() {
     Rig r;
     r.up();
@@ -912,6 +918,7 @@ static void sound_never_connects_a_card() {
 
 // Step 6: a call takes the Call role at the audio service, and gives it back when it has ended. A ring alone does not:
 // the phone's sound is heard (its turn granted) only once the call is answered, and not after it.
+// CON-T07: a ring alone takes no route (tests/GATE.md)
 static void call_takes_the_call_role() {
     Rig r;
     Audio a(r.dir);
@@ -1091,6 +1098,7 @@ static void audio_service_restarted() {
 }
 
 // An older link's session is refused: CON-02, a new link is a new session.
+// CON-T01: old sessions are ignored (tests/GATE.md)
 static void old_session_refused() {
     Rig r;
     r.up();
@@ -1488,6 +1496,151 @@ static void nina_writes_no_name() {
     for (const char* no : {"Ada", "Zoe", "Ben", "Sample", "555"}) CHECK(all.find(no) == std::string::npos);
 }
 
+// ---- the release gate's cases (tests/GATE.md) ---------------------------------------------------------------------------
+static uint32_t another_phone(Rig& r, const char* n) {   // paired, connected, its hands-free modem up
+    const std::string a = std::string("{\"address\": \"00:00:5E:00:53:") + n + "\", ";
+    r.doing("org.bluez", "{\"phone\": " + a + "\"alias\": \"Phone " + n + "\", \"paired\": true, \"connected\": true, \"trusted\": true}}");
+    r.doing("org.ofono", "{\"modem\": " + a + "\"name\": \"Phone " + n + "\"}}");
+    CHECK(r.until([&](const PhoneState& s) {
+        for (size_t i = 0; i < s.devices_count; ++i) if (std::string(s.devices[i].label) == std::string("Phone ") + n) return s.session > 0;
+        return false;
+    }));
+    return r.now().session;
+}
+
+static std::string device_of(const PhoneState& s, const std::string& label) {
+    for (size_t i = 0; i < s.devices_count; ++i) if (label == s.devices[i].label) return s.devices[i].device;
+    return "";
+}
+
+// CON-T01: another phone takes nothing over. The one in use stays, with its call, whatever order BlueZ's paths have; a
+// switch to the other waits for the call to end.
+static void second_phone_takes_nothing_over() {
+    Rig r;
+    r.up();
+    const uint32_t s = another_phone(r, "02");
+    const uint32_t id = answered_call(r, s);
+    another_phone(r, "01");   // its path sorts before the first one's
+    sleep_ms(500);
+    PhoneState st = r.now();
+    CHECK(st.session == s && r.call(st, PHONE_ACTIVE) != nullptr);
+    PhoneSelectAsk sel{};
+    put(sel.device, device_of(st, "Phone 01"));
+    CHECK(r.ask<PhoneAnswer>(sel).reason == PLUGIN_REFUSED);
+    st = r.now();
+    CHECK(st.session == s && r.call(st, PHONE_ACTIVE) != nullptr);
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& x) { return !r.call(x, PHONE_ACTIVE); }));
+    CHECK(r.ask<PhoneAnswer>(sel).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& x) { return x.session == s + 1; }));
+    CHECK(r.called("Hangup") == 1);
+}
+
+// CON-T01: a paired phone out of reach is paged again (when pairing closes), a forgotten one never.
+static void forget_stops_reconnect() {
+    Rig r;
+    r.start_bus();
+    r.start_standins();
+    r.doing("org.bluez", "{\"phone\": {\"paired\": true, \"connected\": false, \"trusted\": true}}");
+    r.doing("org.bluez", "{\"refuse_connect\": {}}");
+    r.start_presenter();
+    CHECK(r.until([&](const PhoneState& s) { return s.devices_count == 1 && r.called("ConnectProfile") == 1; }));
+    const std::string device = r.now().devices[0].device;
+    const auto pairing_once = [&] {
+        PhoneCar car{};
+        car.parked = true;
+        CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+        PhonePairingOpen o{};
+        o.seconds = 60;
+        CHECK(r.ask<PhoneAnswer>(o).reason == PLUGIN_OK);
+        CHECK(r.until([](const PhoneState& s) { return s.pairing == PHONE_PAIRING_OPEN; }));
+        car.parked = false;
+        CHECK(r.ask<PhoneAnswer>(car).reason == PLUGIN_OK);
+        CHECK(r.until([](const PhoneState& s) { return s.pairing == PHONE_PAIRING_CLOSED; }));
+        sleep_ms(500);
+    };
+    pairing_once();
+    CHECK(r.called("ConnectProfile") == 2);
+    PhoneForgetAsk f{};
+    put(f.device, device);
+    CHECK(r.ask<PhoneAnswer>(f).reason == PLUGIN_OK);
+    CHECK(r.until([](const PhoneState& s) { return s.devices_count == 0; }));
+    pairing_once();
+    CHECK(r.called("ConnectProfile") == 2);
+}
+
+// CON-T02: the phone refuses its contacts, and calls go on whole: a ring answered and hung up, a ring declined, a dial
+// once. No name is shown.
+static void calls_without_contacts() {
+    Rig r;
+    r.up();
+    r.doing("org.bluez.obex", "{\"refuse\": {\"at\": \"session\"}}");
+    const uint32_t s = r.phone_connected();
+    CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_REFUSED && st.history == PHONE_REFUSED; }));
+    const uint32_t id = answered_call(r, s);
+    CHECK(std::string(r.call(r.now(), PHONE_ACTIVE)->name).empty());
+    CHECK(r.ask<PhoneAnswer>(on<PhoneHangUpAsk>(s, id)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_ACTIVE); }));
+    r.doing("org.ofono", "{\"ring\": {\"number\": \"+1-555-0102\"}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_INCOMING); }));
+    CHECK(r.ask<PhoneAnswer>(on<PhoneDeclineAsk>(s, r.call(r.now(), PHONE_INCOMING)->call)).reason == PLUGIN_OK);
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_INCOMING); }));
+    PhoneDial d{};
+    d.session = s;
+    put(d.number, "+1-555-0110");
+    CHECK(r.ask<PhoneAnswer>(d).reason == PLUGIN_OK);
+    r.doing("org.ofono", "{\"far_answer\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return r.call(st, PHONE_ACTIVE); }));
+    r.doing("org.ofono", "{\"far_hangup\": {}}");
+    CHECK(r.until([&](const PhoneState& st) { return !r.call(st, PHONE_ACTIVE); }));
+    CHECK(r.called("Dial") == 1 && r.now().contacts == PHONE_REFUSED);
+}
+
+// The contacts read again after a second, not ten minutes
+static void read_again_soon(Rig& r) {
+    std::ofstream(r.config) << "{\"package\": \"system.phone\", \"nodes\": {\"phone_plugin\": {\"bus\": \"" << r.address
+                            << "\", \"contacts_again_s\": 1, \"aa_handoff\": \"" << r.aa << "\"}}}\n";
+}
+
+// CON-T04: contacts revoked while they are read again (the transfer ends in error), or at the next session: what was held
+// goes, reads are refused, a ring has no name, and calls go on.
+static void contacts_revoked() {
+    for (const std::string at : {"transfer", "session"}) {
+        Rig r;
+        read_again_soon(r);
+        r.up();
+        const uint32_t s = r.phone_connected();
+        CHECK(r.until([](const PhoneState& st) { return st.contacts == PHONE_READY && st.history == PHONE_READY; }));
+        r.doing("org.bluez.obex", "{\"slow\": {\"ms\": 800}}");
+        const int pulls = r.called("PullAll");
+        if (at == "transfer") CHECK(r.until([&](const PhoneState&) { return r.called("PullAll") > pulls; }));
+        r.doing("org.bluez.obex", "{\"refuse\": {\"at\": \"" + at + "\"}}");   // the transfer: the one under way
+        CHECK(r.until([&](const PhoneState& st) { return st.contacts != PHONE_READY && st.history != PHONE_READY; }, 8000));
+        PhoneContactsAsk q{};
+        q.session = s;
+        q.count = 10;
+        const auto page = r.ask<PhoneContacts>(q);
+        CHECK(page.reason == PLUGIN_REFUSED && page.total == 0);
+        answered_call(r, s);
+        CHECK(std::string(r.call(r.now(), PHONE_ACTIVE)->name).empty());
+    }
+}
+
+// CON-T04: the old transfer's end, come after the phone was forgotten, brings nothing back.
+static void old_transfer_brings_nothing_back() {
+    Rig r;
+    r.up();
+    r.doing("org.bluez.obex", "{\"slow\": {\"ms\": 1500}}");
+    r.phone_connected();
+    CHECK(r.until([&](const PhoneState& s) { return s.devices_count == 1 && r.called("PullAll") == 1; }));
+    PhoneForgetAsk f{};
+    put(f.device, r.now().devices[0].device);
+    CHECK(r.ask<PhoneAnswer>(f).reason == PLUGIN_OK);
+    sleep_ms(2500);   // the stand-in ends the transfer anyway
+    const PhoneState st = r.now();
+    CHECK(st.contacts == PHONE_FUNCTION_UNSET && st.history == PHONE_FUNCTION_UNSET);
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "phone_test PRESENTER STANDIN [CASE]\n");
@@ -1548,6 +1701,11 @@ int main(int argc, char** argv) {
         {"nina_redial", nina_redial},
         {"nina_redial_nothing_before", nina_redial_nothing_before},
         {"nina_writes_no_name", nina_writes_no_name},
+        {"second_phone_takes_nothing_over", second_phone_takes_nothing_over},
+        {"forget_stops_reconnect", forget_stops_reconnect},
+        {"calls_without_contacts", calls_without_contacts},
+        {"contacts_revoked", contacts_revoked},
+        {"old_transfer_brings_nothing_back", old_transfer_brings_nothing_back},
     };
     const char* only = argc > 3 ? argv[3] : std::getenv("PHONE_CASE");
     int ran = 0;

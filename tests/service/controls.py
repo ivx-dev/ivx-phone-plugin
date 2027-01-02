@@ -228,6 +228,19 @@ CONTROLS = [
     ('nina_writes_no_name', 'Phone.cc', '    if (auto now = dial_to(to, name, true, told)) told(*now);',
      '    std::fprintf(stderr, "phone: dialling %s\\n", name.c_str());\n    if (auto now = dial_to(to, name, true, told)) told(*now);',
      'the name is written to the log'),
+    ('second_phone_takes_nothing_over', 'Phone.cc', 'it != modems.end() && usable(it->second)) found = modem;', 'false) found = modem;',
+     'a second phone takes the link, and ends the call'),
+    ('second_phone_takes_nothing_over', 'Phone.cc', 'if (other && standing(c.state)) return x.refused(', 'if (false && other) return x.refused(',
+     'the phone is switched during a call'),
+    ('forget_stops_reconnect', 'Phone.cc', 'return sd_bus_message_append(m, "o", path.c_str()); },\n                    [this, done]',
+     'return sd_bus_message_append(m, "o", "/org/bluez/none"); },\n                    [this, done]', 'Forget leaves the bond'),
+    ('calls_without_contacts', 'Phone.cc', 'if (x.modem.empty()) return x.refused("no phone is connected for calls");',
+     'if (x.modem.empty() || x.fn_contacts != Fn::Ready) return x.refused("no phone is connected for calls");',
+     'no dial without the contacts'),
+    ('contacts_revoked', 'Phone.cc', '            contacts.clear();\n            offer.forget();\n        } else {', '        } else {',
+     'the names of a book taken back are still used'),
+    ('old_transfer_brings_nothing_back', 'Phone.cc', '        transfer.clear();\n        gone_file();\n        steps.clear();',
+     '        steps.clear();', 'an abandoned transfer is still listened to'),
 ]
 
 
