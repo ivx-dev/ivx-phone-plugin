@@ -286,6 +286,39 @@
         }
       }
     },
+    "@@pero_theia+//toolchains/codegen:extension.bzl%theia_codegen_ext": {
+      "general": {
+        "bzlTransitiveDigest": "XIe3J/kdyBl8qcaVFpu6R0ulrnILFD1LjpZK0tJmZW4=",
+        "usagesDigest": "9ha4nHZh9VdDc037EtrPdZUlx7boMr+jK5uu1MOXJJA=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "theia_codegen": {
+            "repoRuleId": "@@pero_theia+//toolchains/codegen:theia_codegen.bzl%theia_codegen",
+            "attributes": {}
+          }
+        }
+      }
+    },
+    "@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {
+      "general": {
+        "bzlTransitiveDigest": "Ilz4hu4VWEbx3OM4ZIpgYmYXuPq6ewOVgzv5F0ziWS8=",
+        "usagesDigest": "tVQNvLoXMWAbiK39am3yovKGpwINdftfn7RpDyN+JZc=",
+        "recordedInputs": [
+          "REPO_MAPPING:pybind11_bazel+,bazel_tools bazel_tools"
+        ],
+        "generatedRepoSpecs": {
+          "pybind11": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@pybind11_bazel+//:pybind11-BUILD.bazel",
+              "strip_prefix": "pybind11-2.13.6",
+              "url": "https://github.com/pybind/pybind11/archive/refs/tags/v2.13.6.tar.gz",
+              "integrity": "sha256-4Iy4f0dz2pf6e18DXeh2OrxlbYfVdz5i9toFh9Hw7CA="
+            }
+          }
+        }
+      }
+    },
     "@@rules_foreign_cc+//foreign_cc:extensions.bzl%tools": {
       "general": {
         "bzlTransitiveDigest": "bTLENWEOzsR+6g/mQ/Ni27xVnSYd1Ziscsy+nQwfAqk=",
@@ -916,6 +949,9 @@
     }
   },
   "facts": {
+    "@@gazelle+//:extensions.bzl%go_deps": {
+      "required_mod_files_v1": []
+    },
     "@@rules_go+//go:extensions.bzl%go_sdk": {
       "1.26.0": {
         "aix_ppc64": [
